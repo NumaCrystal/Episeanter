@@ -53,6 +53,9 @@ Material:
     - _ShallowAlpha: 0.85
     - _ShallowDepth: 1.5
     - _SlopeShade: 0.6
+    - _WakeFoam: 0.65
+    - _WakeHeight: 1
+    - _WakeShade: 2.4
     - _WaveHeight: 0.45
     - _WaveLength: 9
     - _WaveSpeed: 0.6

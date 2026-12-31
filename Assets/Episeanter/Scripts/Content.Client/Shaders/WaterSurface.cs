@@ -55,17 +55,23 @@ namespace SailingSandbox.Gameplay
             if (target == null)
                 return;
 
-            // Точка, в которую камера смотрит на уровне воды.
             Vector3 position = transform.position;
-            Transform view = target.transform;
-            Vector3 focus = view.position;
-            if (view.forward.y < -0.1f)
-                focus += view.forward * ((position.y - focus.y) / view.forward.y);
+            Vector3 focus = GetFocus(target, position.y);
 
             // Шаг в целую клетку, чтобы вершины не "плыли" по волне.
             position.x = Mathf.Round(focus.x / cellSize) * cellSize;
             position.z = Mathf.Round(focus.z / cellSize) * cellSize;
             transform.position = position;
+        }
+
+        /// <summary>Точка, в которую камера смотрит на уровне воды.</summary>
+        internal static Vector3 GetFocus(Camera target, float waterLevel)
+        {
+            Transform view = target.transform;
+            Vector3 focus = view.position;
+            if (view.forward.y < -0.1f)
+                focus += view.forward * ((waterLevel - focus.y) / view.forward.y);
+            return focus;
         }
 
         private void Rebuild()

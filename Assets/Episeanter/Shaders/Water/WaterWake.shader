@@ -1,0 +1,196 @@
+// Симуляция следа на воде. Используется из WaterWakeField.
+// Волны: xy - высота и скорость медленного слоя, zw - быстрого.
+// Пена: x - количество, y - размер источника (крупная живёт дольше).
+Shader "Hidden/Episeanter/Water Wake"
+{
+    SubShader
+    {
+        Tags { "RenderPipeline" = "UniversalPipeline" }
+        Cull Off
+        ZWrite Off
+        ZTest Always
+
+        HLSLINCLUDE
+        #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
+
+        // Своя раскладка вместо матриц: uv текстуры = (мир - начало) / размер.
+        float4 UVToClip(float2 uv)
+        {
+            float4 clip = float4(uv * 2.0 - 1.0, 0.5, 1.0);
+            #if UNITY_UV_STARTS_AT_TOP
+                clip.y = -clip.y;
+            #endif
+            return clip;
+        }
+        ENDHLSL
+
+        // 0: подводная часть объекта, вид сверху.
+        Pass
+        {
+            Name "Footprint"
+            BlendOp Max
+            Blend One One
+
+            HLSLPROGRAM
+            #pragma target 3.5
+            #pragma vertex Vert
+            #pragma fragment Frag
+
+            float4 _WakeArea;       // xz начала, размер, уровень воды
+            float4 _WakeSourceData; // размер 0..1, скорость 0..1, сила волн, сила пены
+
+            struct Varyings
+            {
+                float4 positionCS : SV_POSITION;
+                float depth : TEXCOORD0;
+            };
+
+            Varyings Vert(float4 positionOS : POSITION)
+            {
+                Varyings output;
+                float3 positionWS = TransformObjectToWorld(positionOS.xyz);
+                output.positionCS = UVToClip((positionWS.xz - _WakeArea.xy) / _WakeArea.z);
+                output.depth = _WakeArea.w - positionWS.y;
+                return output;
+            }
+
+            // Осадка медленного слоя, осадка быстрого, пенообразование, размер.
+            half4 Frag(Varyings input) : SV_Target
+            {
+                clip(input.depth);
+                // Глубже определённой осадки волна сильнее не становится.
+                float draft = min(input.depth, 1.0) * _WakeSourceData.z;
+                float size = _WakeSourceData.x;
+                return half4(draft * (1.0 - size), draft * size, _WakeSourceData.y * _WakeSourceData.w, 0.1 + 0.9 * size);
+            }
+            ENDHLSL
+        }
+
+        // 1: шаг симуляции.
+        Pass
+        {
+            Name "Simulate"
+
+            HLSLPROGRAM
+            #pragma target 3.5
+            #pragma vertex Vert
+            #pragma fragment Frag
+
+            TEXTURE2D(_WakeWavesPrev);
+            TEXTURE2D(_WakeFoamPrev);
+            TEXTURE2D(_WakeFootprint);
+            TEXTURE2D(_WakeFootprintPrev);
+
+            float4 _WakeScroll;  // сдвиг uv волн, сдвиг uv прошлого отпечатка
+            float4 _WakeStep;    // шаг времени, доля источника, тексель uv, затухание
+            float4 _WakeSpeeds;  // (c * dt / dx)^2 / dt двух слоёв, время жизни пены мелкой и крупной
+
+            struct Varyings
+            {
+                float4 positionCS : SV_POSITION;
+                float2 uv : TEXCOORD0;
+            };
+
+            Varyings Vert(uint id : SV_VertexID)
+            {
+                Varyings output;
+                output.uv = float2((id << 1) & 2, id & 2);
+                output.positionCS = UVToClip(output.uv);
+                return output;
+            }
+
+            float4 Waves(float2 uv)
+            {
+                return SAMPLE_TEXTURE2D_LOD(_WakeWavesPrev, sampler_LinearClamp, uv, 0);
+            }
+
+            float4 FootprintDelta(float2 uv)
+            {
+                return SAMPLE_TEXTURE2D_LOD(_WakeFootprint, sampler_LinearClamp, uv, 0)
+                     - SAMPLE_TEXTURE2D_LOD(_WakeFootprintPrev, sampler_LinearClamp, uv + _WakeScroll.zw, 0);
+            }
+
+            void Frag(Varyings input, out float4 waves : SV_Target0, out float4 foamOut : SV_Target1)
+            {
+                float t = _WakeStep.z;
+                float2 uv = input.uv + _WakeScroll.xy;
+
+                // --- Волновое уравнение, изотропный лапласиан 3x3 ---
+                float4 center = Waves(uv);
+                float4 cross4 = Waves(uv + float2(t, 0)) + Waves(uv - float2(t, 0))
+                              + Waves(uv + float2(0, t)) + Waves(uv - float2(0, t));
+                float4 diagonal = Waves(uv + t) + Waves(uv - t)
+                                + Waves(uv + float2(t, -t)) + Waves(uv + float2(-t, t));
+                float4 laplacian = (4.0 * cross4 + diagonal - 20.0 * center) / 6.0;
+
+                float2 height = center.xz;
+                float2 speed = center.yw;
+                speed += laplacian.xz * _WakeSpeeds.xy;
+                // Вязкость гасит рябь размером в тексель.
+                speed += laplacian.yw * 0.04;
+                speed *= _WakeStep.w;
+                height += speed * _WakeStep.x;
+
+                // --- Объект вытесняет воду: нос поднимает, корма оставляет яму ---
+                // Размытие выносит подпор за борт: вода встаёт перед корпусом, а не под ним.
+                float4 delta = 0.2 * FootprintDelta(input.uv);
+                for (int i = 0; i < 8; i++)
+                {
+                    float s, c;
+                    sincos(i * (TWO_PI / 8.0), s, c);
+                    float2 dir = float2(c, s) * t;
+                    delta += 0.06 * FootprintDelta(input.uv + dir * 2.0);
+                    delta += 0.04 * FootprintDelta(input.uv + dir * 4.5);
+                }
+                height += delta.xy * _WakeStep.y;
+
+                // Сквозь корпус волны не проходят.
+                float4 footprint = SAMPLE_TEXTURE2D_LOD(_WakeFootprint, sampler_LinearClamp, input.uv, 0);
+                float inside = saturate(footprint.w * 10.0);
+                height *= 1.0 - inside * 0.03;
+                speed *= 1.0 - inside * 0.03;
+
+                // У края области волны тают, а не отражаются.
+                float2 border = min(input.uv, 1.0 - input.uv);
+                float edge = saturate(min(border.x, border.y) * 16.0);
+                height *= lerp(0.9, 1.0, edge);
+                speed *= lerp(0.9, 1.0, edge);
+
+                bool outside = any(uv < 0.0) || any(uv > 1.0);
+                waves = outside ? 0.0 : clamp(float4(height.x, speed.x, height.y, speed.y), -20.0, 20.0);
+
+                // --- Пена ---
+                float2 foam = SAMPLE_TEXTURE2D_LOD(_WakeFoamPrev, sampler_LinearClamp, uv, 0).xy;
+                float2 spread = 0.25 * (
+                    SAMPLE_TEXTURE2D_LOD(_WakeFoamPrev, sampler_LinearClamp, uv + float2(t, 0), 0).xy
+                  + SAMPLE_TEXTURE2D_LOD(_WakeFoamPrev, sampler_LinearClamp, uv - float2(t, 0), 0).xy
+                  + SAMPLE_TEXTURE2D_LOD(_WakeFoamPrev, sampler_LinearClamp, uv + float2(0, t), 0).xy
+                  + SAMPLE_TEXTURE2D_LOD(_WakeFoamPrev, sampler_LinearClamp, uv - float2(0, t), 0).xy);
+                foam = lerp(foam, spread, 0.06);
+                if (outside)
+                    foam = 0.0;
+
+                float life = lerp(_WakeSpeeds.z, _WakeSpeeds.w, saturate(foam.y));
+                foam.x = max(foam.x - _WakeStep.x / life, 0.0);
+
+                // Пена копится под движущимся корпусом и открывается за кормой,
+                // поэтому ширина следа равна ширине корпуса, а количество зависит от скорости.
+                float source = footprint.z;
+                float size = footprint.w;
+                // Гребни следа, вставшие слишком круто, тоже пенятся.
+                float total = height.x + height.y;
+                float steep = saturate((total - 0.4) * 3.0);
+                if (steep > source)
+                {
+                    source = steep;
+                    size = max(foam.y, saturate(height.y / max(total, 0.01)) * 0.6);
+                }
+                if (source > foam.x)
+                    foam = float2(source, size);
+
+                foamOut = float4(foam, 0, 0);
+            }
+            ENDHLSL
+        }
+    }
+}

@@ -45,7 +45,7 @@ Shader "Episeanter/Pixel Ocean"
         _DeepLineColor ("Lines And Caustics", Color) = (0.120, 0.560, 0.600, 1)
         _DeepVisibility ("Visibility", Range(0, 1)) = 1
         _DeepScale ("Current Size", Range(2, 60)) = 13
-        _DeepSwirl ("Swirl", Range(0, 4)) = 2
+        _DeepSwirl ("Swirl", Range(0, 4)) = 2.4
         _DeepSpeed ("Flow Speed", Range(0, 3)) = 1
         _DeepParallax ("Depth Offset", Range(0, 5)) = 1.5
         _DeepRefraction ("Refraction By Waves", Range(0, 3)) = 0.8
@@ -61,6 +61,11 @@ Shader "Episeanter/Pixel Ocean"
         _ObjectFoamWidth ("Width", Range(0, 2)) = 0.35
         _ObjectFoamDepth ("Contact Depth", Range(0, 1)) = 0.15
         _ObjectFoamMaxHeight ("Max Object Height", Range(0, 5)) = 1.25
+
+        [Header(Wake Of Moving Objects)]
+        _WakeHeight ("Wave Height", Range(0, 3)) = 1
+        _WakeShade ("Wave Color", Range(0, 4)) = 2.4
+        _WakeFoam ("Foam Amount", Range(0, 1)) = 0.65
 
         [Header(Glints)]
         _GlintAmount ("Amount", Range(0, 1)) = 0.45
@@ -112,6 +117,7 @@ Shader "Episeanter/Pixel Ocean"
                 float _DeepLines, _DeepCaustics;
                 float _FoamThreshold, _FoamAmount, _FoamScale;
                 float _ObjectFoamWidth, _ObjectFoamDepth, _ObjectFoamMaxHeight;
+                float _WakeHeight, _WakeShade, _WakeFoam;
                 float _GlintAmount, _GlintFps;
             CBUFFER_END
 
@@ -249,6 +255,49 @@ Shader "Episeanter/Pixel Ocean"
                 return (m[i.y * 4 + i.x] + 0.5) / 16.0 - 0.5;
             }
 
+            // ---------- След движущихся объектов ----------
+            // Текстуры считает WaterWakeField. Без него размер области нулевой и следа нет.
+            TEXTURE2D(_WaterWakeWaves);
+            TEXTURE2D(_WaterWakeFoam);
+            TEXTURE2D(_WakeFootprint);
+            float4 _WaterWakeRect; // xz начала, 1 / размер, размер текселя
+
+            float WakeHeight(float2 positionXZ)
+            {
+                float2 uv = (positionXZ - _WaterWakeRect.xy) * _WaterWakeRect.z;
+                float2 border = min(uv, 1.0 - uv);
+                if (_WaterWakeRect.z <= 0.0 || min(border.x, border.y) <= 0.0)
+                    return 0.0;
+                float4 waves = SAMPLE_TEXTURE2D_LOD(_WaterWakeWaves, sampler_LinearClamp, uv, 0);
+                float height = (waves.x + waves.z) * _WakeHeight;
+                // Внутри корпуса вода не поднимается, иначе она вылезет сквозь палубу.
+                float hull = saturate(SAMPLE_TEXTURE2D_LOD(_WakeFootprint, sampler_LinearClamp, uv, 0).w * 10.0);
+                return height > 0.0 ? height * (1.0 - hull) : height;
+            }
+
+            // Есть ли корпус рядом с вершиной. Радиус чуть меньше клетки сетки воды.
+            float HullNear(float2 positionXZ)
+            {
+                float2 uv = (positionXZ - _WaterWakeRect.xy) * _WaterWakeRect.z;
+                if (_WaterWakeRect.z <= 0.0 || any(uv <= 0.0) || any(uv >= 1.0))
+                    return 0.0;
+                float r = 0.4 * _WaterWakeRect.z;
+                float hull = SAMPLE_TEXTURE2D_LOD(_WakeFootprint, sampler_LinearClamp, uv, 0).w;
+                hull = max(hull, SAMPLE_TEXTURE2D_LOD(_WakeFootprint, sampler_LinearClamp, uv + float2(r, r), 0).w);
+                hull = max(hull, SAMPLE_TEXTURE2D_LOD(_WakeFootprint, sampler_LinearClamp, uv + float2(-r, r), 0).w);
+                hull = max(hull, SAMPLE_TEXTURE2D_LOD(_WakeFootprint, sampler_LinearClamp, uv + float2(r, -r), 0).w);
+                hull = max(hull, SAMPLE_TEXTURE2D_LOD(_WakeFootprint, sampler_LinearClamp, uv + float2(-r, -r), 0).w);
+                return saturate(hull * 10.0);
+            }
+
+            float WakeFoam(float2 positionXZ)
+            {
+                float2 uv = (positionXZ - _WaterWakeRect.xy) * _WaterWakeRect.z;
+                if (_WaterWakeRect.z <= 0.0 || any(uv <= 0.0) || any(uv >= 1.0))
+                    return 0.0;
+                return SAMPLE_TEXTURE2D_LOD(_WaterWakeFoam, sampler_LinearClamp, uv, 0).x;
+            }
+
             // ---------- Глубина сцены ----------
             // Через мировую позицию, поэтому работает и в орто, и в перспективе.
             float3 ScenePosition(float2 uv)
@@ -353,7 +402,15 @@ Shader "Episeanter/Pixel Ocean"
                 Varyings output;
                 float3 rest = TransformObjectToWorld(input.positionOS.xyz);
                 output.restWS = rest;
-                output.positionCS = TransformWorldToHClip(rest + EvaluateWaves(rest.xz).offset);
+                float3 positionWS = rest + EvaluateWaves(rest.xz).offset;
+                float height = positionWS.y - rest.y;
+                float wakeHeight = WakeHeight(positionWS.xz);
+                // Возле корпуса гребни ниже, чтобы треугольники воды не заезжали на палубу.
+                float hull = HullNear(positionWS.xz);
+                height *= height > 0.0 ? 1.0 - hull * 0.5 : 1.0;
+                wakeHeight *= wakeHeight > 0.0 ? 1.0 - hull : 1.0;
+                positionWS.y = rest.y + height + wakeHeight;
+                output.positionCS = TransformWorldToHClip(positionWS);
                 return output;
             }
 
@@ -366,6 +423,17 @@ Shader "Episeanter/Pixel Ocean"
 
                 Wave wave = EvaluateWaves(p);
                 float3 positionWS = float3(p.x, input.restWS.y, p.y) + wave.offset;
+
+                // --- След объектов ложится поверх обычных волн ---
+                float wake = WakeHeight(positionWS.xz);
+                float wakeStep = max(_WaterWakeRect.w, 0.01);
+                float2 wakeSlope = float2(
+                    WakeHeight(positionWS.xz + float2(wakeStep, 0)) - wake,
+                    WakeHeight(positionWS.xz + float2(0, wakeStep)) - wake) / wakeStep;
+                float wakeFoam = WakeFoam(positionWS.xz);
+                positionWS.y += wake;
+                wave.normal = normalize(wave.normal - float3(wakeSlope.x, 0, wakeSlope.y));
+
                 float3 viewDir = GetWorldSpaceNormalizeViewDir(positionWS);
                 Light light = GetMainLight(TransformWorldToShadowCoord(positionWS));
 
@@ -386,7 +454,8 @@ Shader "Episeanter/Pixel Ocean"
                     + wave.height * _HeightShade * (1.0 - shallow * 0.6)
                     + glow * _SlopeShade
                     + wobble * 0.18
-                    + shallow * 0.6;
+                    + shallow * 0.6
+                    + clamp(wake * _WakeShade, -0.35, 0.6);
                 shade -= step(light.shadowAttenuation, 0.5) * 0.25;
                 shade += Bayer4(pixel) * _Dither * 0.2;
 
@@ -419,6 +488,18 @@ Shader "Episeanter/Pixel Ocean"
 
                 float foamShade = step(edge, foam * 1.5) * step(0.02, foam);
                 float foamCore = step(edge, foam) * step(0.02, foam);
+
+                // Пена следа: свежая плотная, старая рвётся клочьями и редеет до кружева.
+                [branch]
+                if (wakeFoam > 0.02)
+                {
+                    float4 tear = Noise(p * 1.4);
+                    float body = saturate(wakeFoam * 1.45 - tear.z) * _WakeFoam;
+                    float wakeEdge = VoronoiEdge(p * _FoamScale * 1.3 + (tear.xy - 0.5) * 3.0, _Time.y * 0.6);
+                    foamShade = max(foamShade, step(wakeEdge, body * 1.5) * step(0.02, body));
+                    foamCore = max(foamCore, step(wakeEdge, body) * step(0.02, body));
+                }
+
                 color = lerp(color, _FoamShadeColor.rgb, foamShade);
                 color = lerp(color, _FoamColor.rgb, foamCore);
 
