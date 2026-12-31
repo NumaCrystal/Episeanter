@@ -512,6 +512,7 @@ GameObject:
   - component: {fileID: 231861815}
   - component: {fileID: 231861819}
   - component: {fileID: 231861820}
+  - component: {fileID: 231861821}
   m_Layer: 0
   m_Name: Water
   m_TagString: Untagged
@@ -559,7 +560,7 @@ MeshRenderer:
   m_RenderingLayerMask: 1
   m_RendererPriority: 0
   m_Materials:
-  - {fileID: 2100000, guid: 0729c49ba493ddd4e8cf4b6537aff4ca, type: 2}
+  - {fileID: 2100000, guid: 11ea1faabe1a4a6483d6394c2ecbf227, type: 2}
   m_StaticBatchInfo:
     firstSubMesh: 0
     subMeshCount: 0
@@ -639,18 +640,35 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: 2e162d7ca407e744ab7ab445bec7c1af, type: 3}
   m_Name: 
   m_EditorClassIdentifier: Episeanter.Content.Shared::Episeanter.Content.Shared.Water.WaterWaves
-  material: {fileID: 2100000, guid: 0729c49ba493ddd4e8cf4b6537aff4ca, type: 2}
+  material: {fileID: 2100000, guid: 11ea1faabe1a4a6483d6394c2ecbf227, type: 2}
   settings:
-    Height: 0.45
+    Height: 0.1
     Length: 9
-    Steepness: 0.75
-    Speed: 0.6
-    Wind: 1.0471976
+    Steepness: 0.2
+    Speed: 0.4
+    Wind: 1.047198
     Variation: 1
     VariationScale: 2.2
     CurrentScale: 13
     Swirl: 2
-    CurrentSpeed: 1
+    CurrentSpeed: 0.6
+--- !u!114 &231861821
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 231861814}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 029b0d3972c14b31abc0979f8e854a84, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: Assembly-CSharp::SailingSandbox.Gameplay.WaterReflection
+  layers:
+    serializedVersion: 2
+    m_Bits: 4294967295
+  resolution: 0.5
+  clipOffset: 0.02
 --- !u!21 &252461250
 Material:
   serializedVersion: 8

@@ -194,5 +194,46 @@ Shader "Hidden/Episeanter/Water Wake"
             }
             ENDHLSL
         }
+
+        // 2: линии следа. Вершины уже в мировых координатах, uv.x - яркость.
+        Pass
+        {
+            Name "Trail"
+            BlendOp Max
+            Blend One One
+
+            HLSLPROGRAM
+            #pragma target 3.5
+            #pragma vertex Vert
+            #pragma fragment Frag
+
+            float4 _WakeArea; // xz начала, размер
+
+            struct Attributes
+            {
+                float3 position : POSITION;
+                float2 uv : TEXCOORD0;
+            };
+
+            struct Varyings
+            {
+                float4 positionCS : SV_POSITION;
+                float strength : TEXCOORD0;
+            };
+
+            Varyings Vert(Attributes input)
+            {
+                Varyings output;
+                output.positionCS = UVToClip((input.position.xz - _WakeArea.xy) / _WakeArea.z);
+                output.strength = input.uv.x;
+                return output;
+            }
+
+            half4 Frag(Varyings input) : SV_Target
+            {
+                return input.strength;
+            }
+            ENDHLSL
+        }
     }
 }

@@ -26,6 +26,9 @@ namespace SailingSandbox.Gameplay
 
         private readonly List<Renderer> _renderers = new();
         private readonly List<Renderer> _found = new();
+        private readonly WaterWakeTrail _trail = new();
+        private Vector2 _hullCenter;
+        private Vector2 _hullExtents;
         private Vector3 _lastPosition;
         private float _lastYaw;
         private float _nextRefresh;
@@ -70,6 +73,7 @@ namespace SailingSandbox.Gameplay
             _lastYaw = transform.eulerAngles.y;
             Speed = 0f;
             RefreshRenderers();
+            _trail.Reset(GetHullPosition());
             Active.Add(this);
         }
 
@@ -98,6 +102,63 @@ namespace SailingSandbox.Gameplay
             _lastYaw = yaw;
         }
 
+        /// <summary>Запоминает путь и добавляет линии следа в общий меш.</summary>
+        internal void BuildTrail(
+            float calmLevel,
+            in WaterWakeTrail.Settings settings,
+            List<Vector3> vertices,
+            List<Vector2> uvs,
+            List<int> triangles)
+        {
+            Vector2 position = GetHullPosition();
+            bool inWater = foamStrength > 0f && _renderers.Count > 0 && GetBottom() < GetWaterLevel(calmLevel);
+            _trail.Track(position, GetRight(), _hullExtents, inWater, settings);
+            _trail.Build(position, settings, vertices, uvs, triangles);
+        }
+
+        private Vector2 GetRight()
+        {
+            float yaw = transform.eulerAngles.y * Mathf.Deg2Rad;
+            return new Vector2(Mathf.Cos(yaw), -Mathf.Sin(yaw));
+        }
+
+        /// <summary>Середина корпуса: начало координат корабля бывает и в углу.</summary>
+        private Vector2 GetHullPosition()
+        {
+            Vector2 right = GetRight();
+            var forward = new Vector2(-right.y, right.x);
+            Vector3 origin = transform.position;
+            return new Vector2(origin.x, origin.z) + right * _hullCenter.x + forward * _hullCenter.y;
+        }
+
+        // Прямоугольник корпуса вдоль его собственных осей. Мировые границы не годятся: они растут при повороте.
+        private void RefreshHull()
+        {
+            Matrix4x4 toHull = Matrix4x4.TRS(
+                transform.position, Quaternion.Euler(0f, transform.eulerAngles.y, 0f), Vector3.one).inverse;
+            Vector2 min = Vector2.positiveInfinity;
+            Vector2 max = Vector2.negativeInfinity;
+            foreach (Renderer target in _renderers)
+            {
+                Bounds bounds = target.localBounds;
+                if (bounds.size == Vector3.zero)
+                    continue;
+
+                Matrix4x4 matrix = toHull * target.localToWorldMatrix;
+                Vector3 center = matrix.MultiplyPoint3x4(bounds.center);
+                Vector3 half = bounds.extents;
+                var extents = new Vector2(
+                    Mathf.Abs(matrix.m00) * half.x + Mathf.Abs(matrix.m01) * half.y + Mathf.Abs(matrix.m02) * half.z,
+                    Mathf.Abs(matrix.m20) * half.x + Mathf.Abs(matrix.m21) * half.y + Mathf.Abs(matrix.m22) * half.z);
+                min = Vector2.Min(min, new Vector2(center.x, center.z) - extents);
+                max = Vector2.Max(max, new Vector2(center.x, center.z) + extents);
+            }
+
+            bool found = min.x <= max.x;
+            _hullCenter = found ? (min + max) * 0.5f : Vector2.zero;
+            _hullExtents = found ? (max - min) * 0.5f : Vector2.zero;
+        }
+
         private void RefreshRenderers()
         {
             _nextRefresh = Time.time + RefreshInterval;
@@ -121,6 +182,7 @@ namespace SailingSandbox.Gameplay
             }
 
             Size = Mathf.Sqrt(bounds.size.x * bounds.size.z);
+            RefreshHull();
         }
     }
 }
