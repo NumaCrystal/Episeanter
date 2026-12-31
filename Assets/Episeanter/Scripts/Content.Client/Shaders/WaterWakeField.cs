@@ -18,6 +18,7 @@ namespace SailingSandbox.Gameplay
 
         private static readonly int AreaId = Shader.PropertyToID("_WakeArea");
         private static readonly int SourceDataId = Shader.PropertyToID("_WakeSourceData");
+        private static readonly int HullId = Shader.PropertyToID("_WakeHull");
         private static readonly int WavesPrevId = Shader.PropertyToID("_WakeWavesPrev");
         private static readonly int FoamPrevId = Shader.PropertyToID("_WakeFoamPrev");
         private static readonly int FootprintId = Shader.PropertyToID("_WakeFootprint");
@@ -168,11 +169,11 @@ namespace SailingSandbox.Gameplay
         {
             _commands.SetRenderTarget(_footprints[_currentFootprint]);
             _commands.ClearRenderTarget(false, true, Color.clear);
-            _commands.SetGlobalVector(AreaId, new Vector4(_origin.x, _origin.y, areaSize, transform.position.y));
+            _commands.SetGlobalVector(AreaId, new Vector4(_origin.x, _origin.y, areaSize, 0f));
 
             var area = new Bounds(
                 new Vector3(_origin.x + areaSize * 0.5f, transform.position.y, _origin.y + areaSize * 0.5f),
-                new Vector3(areaSize, 2f, areaSize));
+                new Vector3(areaSize, 10f, areaSize));
 
             foreach (WaterWakeSource source in WaterWakeSource.Active)
             {
@@ -182,6 +183,10 @@ namespace SailingSandbox.Gameplay
                 _commands.SetGlobalVector(
                     SourceDataId,
                     new Vector4(size, foam, source.WaveStrength, source.FoamStrength));
+
+                float waterLevel = source.GetWaterLevel(transform.position.y);
+                _commands.SetGlobalVector(HullId, new Vector4(
+                    waterLevel, source.OpenBottom ? source.GetBottom() : 0f, source.OpenBottom ? 1f : 0f, 0f));
 
                 foreach (Renderer target in source.Renderers)
                 {

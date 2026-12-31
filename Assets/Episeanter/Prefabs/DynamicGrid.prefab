@@ -73,6 +73,9 @@ PrefabInstance:
     - targetCorrespondingSourceObject: {fileID: 6108275418737933110, guid: 683d23d5528ee254a8944fe06b049b1b, type: 3}
       insertIndex: -1
       addedObject: {fileID: 8589127539670610218}
+    - targetCorrespondingSourceObject: {fileID: 6108275418737933110, guid: 683d23d5528ee254a8944fe06b049b1b, type: 3}
+      insertIndex: -1
+      addedObject: {fileID: 4461970007308390261}
   m_SourcePrefab: {fileID: 100100000, guid: 683d23d5528ee254a8944fe06b049b1b, type: 3}
 --- !u!1 &610519276641633259 stripped
 GameObject:
@@ -124,6 +127,12 @@ MonoBehaviour:
   rotationX: 0
   rotationZ: 0
   positionY: 0
+  buoyancy:
+    draft: 0.4
+    heave: 1
+    tilt: 0.8
+    maxTilt: 10
+    inertia: {x: 0.08, y: 0.35}
 --- !u!114 &1110691868646567252
 MonoBehaviour:
   m_ObjectHideFlags: 0
@@ -175,6 +184,23 @@ MonoBehaviour:
   syncInterval: 0
   gridPrefab: {fileID: 0}
   minPieceSize: 1
+--- !u!114 &4461970007308390261
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 610519276641633259}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: abd8492396369de429f09d718b2fc525, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: Episeanter.Content.Client::SailingSandbox.Gameplay.WaterWakeSource
+  waveStrength: 1
+  foamStrength: 1
+  openBottom: 1
+  floating: 1
+  waterline: 0.4
 --- !u!4 &2008828174595949644 stripped
 Transform:
   m_CorrespondingSourceObject: {fileID: 5142335316388592785, guid: 683d23d5528ee254a8944fe06b049b1b, type: 3}

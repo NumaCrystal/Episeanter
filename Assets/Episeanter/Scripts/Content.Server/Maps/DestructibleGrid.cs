@@ -202,6 +202,8 @@ namespace Episeanter.Content.Server.Maps
             }
 
             piece.transform.localScale = transform.localScale;
+            // Обломок сохраняет крен корабля, иначе груз на нём подбросит.
+            piece.transform.rotation = transform.rotation;
 
             // Тот же трансформ => те же координаты тайлов.
             GridData newData = piece.Data;
@@ -218,6 +220,8 @@ namespace Episeanter.Content.Server.Maps
 
             if (TryGetComponent(out Rigidbody src) && piece.TryGetComponent(out Rigidbody dst))
             {
+                dst.position = src.position;
+                dst.rotation = src.rotation;
                 Vector3 com = piece.transform.TransformPoint(CenterOf(tiles));
                 dst.linearVelocity = src.GetPointVelocity(com); // Unity 5/2022: velocity
                 dst.angularVelocity = src.angularVelocity;

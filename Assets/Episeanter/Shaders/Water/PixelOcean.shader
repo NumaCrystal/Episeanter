@@ -101,6 +101,10 @@ Shader "Episeanter/Pixel Ocean"
             #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Lighting.hlsl"
             #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/DeclareDepthTexture.hlsl"
 
+            // Время волн от WaterWaves: общее для сети и физики. Без него обычное.
+            float4 _WaterClock;
+            #define WATER_TIME (_WaterClock.y > 0.5 ? _WaterClock.x : _Time.y)
+
             TEXTURE2D(_NoiseTex);
             SAMPLER(sampler_NoiseTex);
 
@@ -148,13 +152,14 @@ Shader "Episeanter/Pixel Ocean"
             float CurrentField(float2 p)
             {
                 float2 q = p / max(_DeepScale, 0.01);
-                float t = _Time.y * _DeepSpeed * 0.03;
+                float t = WATER_TIME * _DeepSpeed * 0.03;
                 float2 warp = Noise(q + float2(t, -t)).xy - 0.5;
                 float field = Noise(q * 1.4 + warp * _DeepSwirl + float2(-t, t) + 11.3).z;
                 return smoothstep(0.2, 0.8, field);
             }
 
             // ---------- Волны ----------
+            // Эту функцию повторяет WaterWaves.cs, по нему качаются корабли. Менять вместе.
             #define WAVE_COUNT 6
             static const float WaveLengths[WAVE_COUNT] = { 1.0, 0.71, 0.47, 0.33, 0.22, 0.15 };
             static const float WaveAngles[WAVE_COUNT]  = { 0.0, 0.62, -0.48, 1.15, -1.05, 0.30 };
@@ -184,7 +189,7 @@ Shader "Episeanter/Pixel Ocean"
                 // Шум крупнее самих волн, поэтому форма остаётся плавной,
                 // а сумма синусов перестаёт складываться в один и тот же узор.
                 float2 np = p / (longest * _WaveVariationScale);
-                float drift = _Time.y * _WaveSpeed * 0.04;
+                float drift = WATER_TIME * _WaveSpeed * 0.04;
                 float2 bend = Noise(np + drift).xy - 0.5;
                 // Изгиб фронтов: каждая волна читает фазу из искривлённой точки.
                 float2 bent = p + bend * longest * _WaveVariationScale * 0.5 * _WaveVariation;
@@ -202,7 +207,7 @@ Shader "Episeanter/Pixel Ocean"
                     float k = TWO_PI / (longest * WaveLengths[i]);
                     float angle = baseAngle + WaveAngles[i];
                     float2 dir = float2(cos(angle), sin(angle));
-                    float phase = k * dot(dir, bent) - sqrt(9.81 * k) * _WaveSpeed * _Time.y + WavePhases[i];
+                    float phase = k * dot(dir, bent) - sqrt(9.81 * k) * _WaveSpeed * WATER_TIME + WavePhases[i];
                     float s, c;
                     sincos(phase, s, c);
 
@@ -376,8 +381,8 @@ Shader "Episeanter/Pixel Ocean"
 
                 // Каустика: изогнутая сетка, видна пятнами и только на светлых течениях.
                 float2 bend = Noise(p * 0.8 + 3.1).xy - 0.5;
-                float net = VoronoiEdge(p * 0.6 + bend * 1.6, _Time.y * 0.5 * _DeepSpeed);
-                float patches = saturate(Noise(p * 0.35 - _Time.y * 0.05 * _DeepSpeed).z * 3.0 - 1.2);
+                float net = VoronoiEdge(p * 0.6 + bend * 1.6, WATER_TIME * 0.5 * _DeepSpeed);
+                float patches = saturate(Noise(p * 0.35 - WATER_TIME * 0.05 * _DeepSpeed).z * 3.0 - 1.2);
                 float caustic = step(net, 0.2 * _DeepCaustics * patches * saturate(field * 2.0 - 0.7));
                 // Нулевая ширина не должна оставлять случайных точек.
                 contour *= step(0.02, brush * 2.5 - 1.5 + _DeepLines);
@@ -448,7 +453,7 @@ Shader "Episeanter/Pixel Ocean"
                 // Склон, повёрнутый от солнца, "просвечивает", как гребень в SoT.
                 float2 sunDir = normalize(light.direction.xz + 1e-4);
                 float glow = -dot(wave.normal.xz, sunDir) * saturate(wave.height * 0.5 + 0.5);
-                float wobble = Noise(p * 0.9 + _Time.y * 0.15).w - 0.5;
+                float wobble = Noise(p * 0.9 + WATER_TIME * 0.15).w - 0.5;
 
                 float shade = 0.36 + _Brightness
                     + wave.height * _HeightShade * (1.0 - shallow * 0.6)
@@ -478,7 +483,7 @@ Shader "Episeanter/Pixel Ocean"
                 float alpha = lerp(1.0, _ShallowAlpha, shallowStep);
 
                 // --- Пена: кружево Вороного, ширину линий задаёт маска ---
-                float edge = VoronoiEdge(p * _FoamScale + wobble * 0.6, _Time.y * 0.6);
+                float edge = VoronoiEdge(p * _FoamScale + wobble * 0.6, WATER_TIME * 0.6);
                 float crest = saturate((wave.fold - _FoamThreshold) / max(1.0 - _FoamThreshold, 0.01));
                 // Потолок оставляет в пене дырки даже на самых крутых гребнях.
                 float foam = min(crest * 1.2, 0.7) * _FoamAmount;
@@ -495,7 +500,7 @@ Shader "Episeanter/Pixel Ocean"
                 {
                     float4 tear = Noise(p * 1.4);
                     float body = saturate(wakeFoam * 1.45 - tear.z) * _WakeFoam;
-                    float wakeEdge = VoronoiEdge(p * _FoamScale * 1.3 + (tear.xy - 0.5) * 3.0, _Time.y * 0.6);
+                    float wakeEdge = VoronoiEdge(p * _FoamScale * 1.3 + (tear.xy - 0.5) * 3.0, WATER_TIME * 0.6);
                     foamShade = max(foamShade, step(wakeEdge, body * 1.5) * step(0.02, body));
                     foamCore = max(foamCore, step(wakeEdge, body) * step(0.02, body));
                 }
@@ -505,7 +510,7 @@ Shader "Episeanter/Pixel Ocean"
 
                 // --- Блики: короткие штрихи, вспыхивающие кадрами ---
                 float2 dash = floor(pixel / float2(3.0, 1.0));
-                float frame = floor(_Time.y * _GlintFps + Hash22(dash).y * 8.0);
+                float frame = floor(WATER_TIME * _GlintFps + Hash22(dash).y * 8.0);
                 float random = Hash22(dash + frame * 17.0).x;
                 float3 halfDir = normalize(light.direction + viewDir);
                 float sun = saturate((dot(wave.normal, halfDir) - 0.9) * 10.0);

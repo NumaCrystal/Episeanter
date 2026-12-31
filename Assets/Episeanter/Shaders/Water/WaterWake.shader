@@ -36,7 +36,8 @@ Shader "Hidden/Episeanter/Water Wake"
             #pragma vertex Vert
             #pragma fragment Frag
 
-            float4 _WakeArea;       // xz начала, размер, уровень воды
+            float4 _WakeArea;       // xz начала, размер
+            float4 _WakeHull;       // ватерлиния, низ меша, 1 - меш без дна
             float4 _WakeSourceData; // размер 0..1, скорость 0..1, сила волн, сила пены
 
             struct Varyings
@@ -50,7 +51,8 @@ Shader "Hidden/Episeanter/Water Wake"
                 Varyings output;
                 float3 positionWS = TransformObjectToWorld(positionOS.xyz);
                 output.positionCS = UVToClip((positionWS.xz - _WakeArea.xy) / _WakeArea.z);
-                output.depth = _WakeArea.w - positionWS.y;
+                // У меша без дна палуба сама говорит, что под ней корпус до самого низа.
+                output.depth = _WakeHull.x - (_WakeHull.z > 0.5 ? _WakeHull.y : positionWS.y);
                 return output;
             }
 

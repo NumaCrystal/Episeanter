@@ -1,14 +1,13 @@
-using System.Collections.Generic;
-using Episeanter.Content.Shared.Maps.Grids;
-using Episeanter.Content.Shared.Maps.Events;
-using Episeanter.Content.Shared.Events;
+using System.Collections;
+using Episeanter.Content.Shared.Transforms;
+using Episeanter.Content.Shared.Water;
 using Mirror;
 using UnityEngine;
 
 namespace Episeanter.Content.Server.Maps
 {
     [DisallowMultipleComponent]
-    [RequireComponent(typeof(ServerGridSystem), typeof(Rigidbody))]
+    [RequireComponent(typeof(ServerGridSystem), typeof(ServerGridColliders), typeof(Rigidbody))]
     public sealed class DynamicGridMotor : NetworkBehaviour
     {
         [SerializeField] 
@@ -18,36 +17,113 @@ namespace Episeanter.Content.Server.Maps
         [SerializeField]
         private float positionY;
 
+        [SerializeField, Tooltip("Работает, если в сцене есть WaterWaves. Без воды корабль стоит на positionY.")]
+        private WaterBuoyancy buoyancy = new WaterBuoyancy();
+
+        [SerializeField, Range(3f, 20f), Tooltip("Насколько упруго вода держит корпус. Меньше - мягче и сильнее проседает под грузом.")]
+        private float stiffness = 14f;
+        [SerializeField, Min(0f), Tooltip("Как быстро вода гасит разворот. За скорость хода отвечает Linear Damping у Rigidbody.")]
+        private float turnDrag = 1f;
+
+        private const float Gravity = 9.81f;
+        private const float MaxLift = 100f;
+        private const float MaxHeldSpeed = 1f;
+        private static readonly WaitForFixedUpdate AfterPhysics = new WaitForFixedUpdate();
+
         private ServerGridSystem gridSystem;
         private Rigidbody body;
-        private GridData data;
-        private readonly Dictionary<Vector2Int, Chunk> chunks = new Dictionary<Vector2Int, Chunk>();
-        private readonly HashSet<Vector2Int> dirtyChunks = new HashSet<Vector2Int>();
+        private ServerGridColliders colliders;
         private bool driving;
         private bool originalUseGravity;
-        private float rotationY;
+        private Bounds hull;
+        private bool floating;
+        private int hullVersion;
+        private Pose settled;
+        private bool hasSettled;
+        private Coroutine tracking;
 
         private void Awake()
         {
             gridSystem = GetComponent<ServerGridSystem>();
             body = GetComponent<Rigidbody>();
+            colliders = GetComponent<ServerGridColliders>();
         }
 
         public override void OnStartServer()
         {
             driving = true;
             originalUseGravity = body.useGravity;
-            rotationY = transform.localEulerAngles.y;
             body.useGravity = false;
+            StartTracking();
         }
 
         public override void OnStopServer()
         {
             driving = false;
+            StopTracking();
             if (body != null)
                 body.useGravity = originalUseGravity;
+        }
 
-            Unbind();
+        private void OnEnable()
+        {
+            if (driving)
+                StartTracking();
+        }
+
+        private void OnDisable() => StopTracking();
+
+        private void StartTracking()
+        {
+            StopTracking();
+            tracking = StartCoroutine(TrackPose());
+        }
+
+        private void StopTracking()
+        {
+            if (tracking != null)
+                StopCoroutine(tracking);
+
+            tracking = null;
+            hasSettled = false;
+        }
+
+        // Поза сразу после шага физики. Всё, что изменилось до следующего шага, сделала не физика.
+        private IEnumerator TrackPose()
+        {
+            while (true)
+            {
+                yield return AfterPhysics;
+                settled = new Pose(transform.position, transform.rotation);
+                hasSettled = true;
+            }
+        }
+
+        // Грид перетащили в редакторе или переставили через transform: груз едет следом.
+        private void CarryCargo()
+        {
+            if (!hasSettled)
+                return;
+
+            var current = new Pose(transform.position, transform.rotation);
+            if (current.position == settled.position && current.rotation == settled.rotation)
+                return;
+
+            body.position = current.position;
+            body.rotation = current.rotation;
+
+            // Ход сохраняется и поворачивается вместе с корпусом. А быстрое падение срезаем:
+            // иначе корабль, который держат в воздухе мышью, копит скорость и бьёт по грузу.
+            // Обычную качку не трогаем, иначе вода не сможет держать корпус.
+            Quaternion turn = current.rotation * Quaternion.Inverse(settled.rotation);
+            Vector3 velocity = turn * body.linearVelocity;
+            float fallSpeed = velocity.y - Mathf.Clamp(velocity.y, -MaxHeldSpeed, MaxHeldSpeed);
+            velocity.y -= fallSpeed;
+            body.linearVelocity = velocity;
+            body.angularVelocity = turn * body.angularVelocity;
+
+            GridPassenger.MoveWithGrid(gridSystem, settled, current, fallSpeed);
+            settled = current;
         }
 
         [Server]
@@ -57,214 +133,95 @@ namespace Episeanter.Content.Server.Maps
             rotationZ = z;
         }
 
-        private void LateUpdate()
-        {
-            if (!driving)
-                return;
-
-            if (data == null)
-            {
-                if (gridSystem.Data == null)
-                    return;
-
-                Bind(gridSystem.Data);
-            }
-
-            foreach (Vector2Int position in dirtyChunks)
-            {
-                if (!chunks.TryGetValue(position, out Chunk chunk))
-                {
-                    chunk = new Chunk();
-                    chunks.Add(position, chunk);
-                }
-
-                RebuildChunk(position, chunk);
-            }
-
-            dirtyChunks.Clear();
-        }
-
         private void FixedUpdate()
         {
-            if (!driving || body == null)
+            if (!driving || body == null || body.isKinematic)
                 return;
 
-            Vector3 position = body.position;
-            position.y = positionY;
-            body.position = position;
+            CarryCargo();
+            hull = colliders.Hull;
 
-            Quaternion localRotation = Quaternion.Euler(rotationX, rotationY, rotationZ);
-            body.rotation = transform.parent != null
-                ? transform.parent.rotation * localRotation
-                : localRotation;
-        }
+            // Курс и место в плоскости воды принадлежат физике. Отсюда только высота и крен.
+            Quaternion heading = GetHeading();
+            Quaternion rotation = heading * Quaternion.Euler(rotationX, 0f, rotationZ);
 
-        private void Bind(GridData gridData)
-        {
-            data = gridData;
-            EventBus.Subscribe<PlaceTileEvent>(OnTileChanged);
-            EventBus.Subscribe<RemoveTileEvent>(OnTileChanged);
-            foreach (Vector2Int position in data.ChunkPositions)
-                dirtyChunks.Add(position);
-        }
-
-        private void Unbind()
-        {
-            if (data != null)
+            float height = positionY;
+            float heightSpeed = 0f;
+            WaterWaves water = WaterWaves.Active;
+            if (water != null && hull.size != Vector3.zero)
             {
-                EventBus.Unsubscribe<PlaceTileEvent>(OnTileChanged);
-                EventBus.Unsubscribe<RemoveTileEvent>(OnTileChanged);
-            }
-
-            data = null;
-            foreach (Chunk chunk in chunks.Values)
-                DestroyUnityObject(chunk.GameObject);
-
-            chunks.Clear();
-            dirtyChunks.Clear();
-        }
-
-        private void OnTileChanged(Vector3Int position, uint tileId)
-        {
-            dirtyChunks.Add(data.GetChunkPosition(position));
-        }
-        private void OnTileChanged(PlaceTileEvent e)
-        {
-            if(!GridSystem.IsGridEqual(this, e.GridNetId, out _))
-                return;
-
-            OnTileChanged(e.Position, e.TileId);
-        }
-        private void OnTileChanged(RemoveTileEvent e)
-        {
-            if(!GridSystem.IsGridEqual(this, e.GridNetId, out _))
-                return;
-
-            OnTileChanged(e.Position, 0);
-        }
-
-        private void RebuildChunk(Vector2Int position, Chunk chunk)
-        {
-            if (!data.TryGetChunkTiles(position, out Dictionary<Vector3Int, uint> tiles) || tiles.Count == 0)
-            {
-                chunks.Remove(position);
-                DestroyUnityObject(chunk.GameObject);
-                return;
-            }
-
-            int chunkSize = data.ChunkSize;
-            int heightLimit = data.HeightLimit;
-            bool[,,] occupied = new bool[chunkSize, heightLimit, chunkSize];
-            foreach (Vector3Int tile in tiles.Keys)
-                occupied[tile.x, tile.y, tile.z] = true;
-
-            if (chunk.GameObject == null)
-            {
-                chunk.GameObject = new GameObject($"Dynamic Grid Chunk ({position.x}, {position.y})");
-                chunk.GameObject.transform.SetParent(transform, false);
-                chunk.GameObject.transform.localPosition = new Vector3(
-                    (float)position.x * chunkSize,
-                    0,
-                    (float)position.y * chunkSize);
-                chunks[position] = chunk;
-            }
-
-            int colliderIndex = 0;
-            for (int y = 0; y < heightLimit; y++)
-            {
-                for (int z = 0; z < chunkSize; z++)
-                {
-                    for (int x = 0; x < chunkSize; x++)
-                    {
-                        if (!occupied[x, y, z])
-                            continue;
-
-                        int width = 1;
-                        while (x + width < chunkSize && occupied[x + width, y, z])
-                            width++;
-
-                        int depth = 1;
-                        while (z + depth < chunkSize && CanExpandDepth(occupied, x, y, z + depth, width))
-                            depth++;
-
-                        int height = 1;
-                        while (y + height < heightLimit
-                            && CanExpandHeight(occupied, x, y + height, z, width, depth))
-                        {
-                            height++;
-                        }
-
-                        SetCollider(
-                            chunk,
-                            colliderIndex++,
-                            new Vector3(x + width * 0.5f, y + height * 0.5f, z + depth * 0.5f),
-                            new Vector3(width, height, depth));
-
-                        for (int coveredY = y; coveredY < y + height; coveredY++)
-                        {
-                            for (int coveredZ = z; coveredZ < z + depth; coveredZ++)
-                            {
-                                for (int coveredX = x; coveredX < x + width; coveredX++)
-                                    occupied[coveredX, coveredY, coveredZ] = false;
-                            }
-                        }
-                    }
-                }
-            }
-
-            while (chunk.Colliders.Count > colliderIndex)
-            {
-                int lastIndex = chunk.Colliders.Count - 1;
-                DestroyUnityObject(chunk.Colliders[lastIndex]);
-                chunk.Colliders.RemoveAt(lastIndex);
-            }
-        }
-
-        private static bool CanExpandDepth(bool[,,] occupied, int x, int y, int z, int width)
-        {
-            for (int offsetX = 0; offsetX < width; offsetX++)
-            {
-                if (!occupied[x + offsetX, y, z])
-                    return false;
-            }
-
-            return true;
-        }
-
-        private static bool CanExpandHeight(bool[,,] occupied, int x, int y, int z, int width, int depth)
-        {
-            for (int offsetZ = 0; offsetZ < depth; offsetZ++)
-            {
-                for (int offsetX = 0; offsetX < width; offsetX++)
-                {
-                    if (!occupied[x + offsetX, y, z + offsetZ])
-                        return false;
-                }
-            }
-
-            return true;
-        }
-
-        private static void SetCollider(Chunk chunk, int index, Vector3 center, Vector3 size)
-        {
-            BoxCollider collider;
-            if (index == chunk.Colliders.Count)
-            {
-                collider = chunk.GameObject.AddComponent<BoxCollider>();
-                chunk.Colliders.Add(collider);
+                height = Float(water, heading, ref rotation);
+                heightSpeed = buoyancy.HeightSpeed;
             }
             else
             {
-                collider = chunk.Colliders[index];
+                floating = false;
             }
 
-            collider.center = center;
-            collider.size = size;
+            Lift(height, heightSpeed, rotation);
+            Level(rotation);
         }
 
-        private void OnDestroy()
+        // Куда смотрит нос, без учёта крена.
+        private Quaternion GetHeading()
         {
-            Unbind();
+            Vector3 forward = body.rotation * Vector3.forward;
+            forward.y = 0f;
+            return forward.sqrMagnitude > 0.0001f ? Quaternion.LookRotation(forward) : Quaternion.identity;
+        }
+
+        private float Float(WaterWaves water, Quaternion heading, ref Quaternion rotation)
+        {
+            // Качаемся вокруг середины корпуса, а не вокруг угла, где лежит начало грида.
+            Vector3 waterline = hull.center;
+            waterline.y = hull.min.y + buoyancy.Draft;
+            waterline = Vector3.Scale(waterline, transform.lossyScale);
+
+            float current = body.position.y + (body.rotation * waterline).y - water.Level;
+            if (!floating)
+                buoyancy.Begin(current, body.rotation * Quaternion.Inverse(rotation), heading);
+            else if (hullVersion != colliders.Version)
+                buoyancy.Recenter(current);
+
+            floating = true;
+            hullVersion = colliders.Version;
+
+            buoyancy.Step(
+                water,
+                body.position + body.rotation * waterline,
+                heading,
+                new Vector2(hull.size.x, hull.size.z),
+                Time.fixedDeltaTime);
+
+            rotation = buoyancy.Tilt * rotation;
+            return water.Level + buoyancy.Height - (rotation * waterline).y;
+        }
+
+        // Вода держит корпус пружиной. Скорость не переписывается, поэтому толчки,
+        // столкновения и вес груза работают как у обычного тела.
+        private void Lift(float height, float heightSpeed, Quaternion rotation)
+        {
+            Vector3 center = body.worldCenterOfMass;
+            float target = height + (rotation * body.centerOfMass).y;
+            float acceleration = (target - center.y) * stiffness * stiffness
+                + (heightSpeed - body.linearVelocity.y) * 2f * stiffness;
+
+            // Вниз не быстрее свободного падения: груз не отрывается от палубы.
+            acceleration = Mathf.Clamp(acceleration, -Gravity, MaxLift);
+            body.AddForce(Vector3.up * acceleration, ForceMode.Acceleration);
+        }
+
+        private void Level(Quaternion rotation)
+        {
+            Quaternion.FromToRotation(body.rotation * Vector3.up, rotation * Vector3.up)
+                .ToAngleAxis(out float angle, out Vector3 axis);
+
+            Vector3 spin = body.angularVelocity;
+            Vector3 acceleration = axis * (angle * Mathf.Deg2Rad * stiffness * stiffness) - spin * (2f * stiffness);
+            acceleration = Vector3.ClampMagnitude(acceleration, MaxLift);
+            // Курс никто не держит, вода только тормозит вращение.
+            acceleration.y = -spin.y * turnDrag;
+            body.AddTorque(acceleration, ForceMode.Acceleration);
         }
 
         private void Reset()
@@ -280,23 +237,6 @@ namespace Episeanter.Content.Server.Maps
 
             Vector3 current = transform.localEulerAngles;
             transform.localRotation = Quaternion.Euler(rotationX, current.y, rotationZ);
-        }
-
-        private static void DestroyUnityObject(Object target)
-        {
-            if (target == null)
-                return;
-
-            if (Application.isPlaying)
-                Destroy(target);
-            else
-                DestroyImmediate(target);
-        }
-
-        private sealed class Chunk
-        {
-            public readonly List<BoxCollider> Colliders = new List<BoxCollider>();
-            public GameObject GameObject;
         }
     }
 }

@@ -126,7 +126,7 @@ namespace Episeanter.Content.Client.Maps
             }
 
             GridData data = grid.Data;
-            Vector3Int cell = data.WorldToCell(targetPoint, grid);
+            Vector3Int cell = grid.WorldToDeckCell(targetPoint);
 
             targetPoint.y = data.GetTileId(cell) == 0 ? 0 : 1;
 
