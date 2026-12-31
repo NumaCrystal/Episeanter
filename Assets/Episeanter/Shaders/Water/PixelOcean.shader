@@ -5,6 +5,8 @@ Shader "Episeanter/Pixel Ocean"
 {
     Properties
     {
+        [NoScaleOffset] _NoiseTex ("Noise (4 channels, tileable)", 2D) = "gray" {}
+
         [Header(Palette)]
         _Color0 ("Deep",        Color) = (0.043, 0.165, 0.290, 1)
         _Color1 ("Dark Body",   Color) = (0.051, 0.263, 0.400, 1)
@@ -25,6 +27,8 @@ Shader "Episeanter/Pixel Ocean"
         _WaveSteepness ("Steepness", Range(0, 1)) = 0.75
         _WaveSpeed ("Speed", Range(0, 3)) = 0.6
         _WindAngle ("Wind Angle", Range(0, 360)) = 60
+        _WaveVariation ("Noise Variation", Range(0, 1)) = 1
+        _WaveVariationScale ("Noise Patch Size (in waves)", Range(0.5, 10)) = 2.2
 
         [Header(Shading)]
         _Brightness ("Brightness", Range(-1, 1)) = 0
@@ -32,6 +36,21 @@ Shader "Episeanter/Pixel Ocean"
         _SlopeShade ("Slope Glow", Range(0, 2)) = 0.6
         _ShallowDepth ("Shallow Depth", Range(0.01, 10)) = 1.5
         _ShallowAlpha ("Shallow Opacity", Range(0, 1)) = 0.85
+
+        [Header(Deep Layer)]
+        _DeepColor0 ("Abyss",         Color) = (0.035, 0.075, 0.215, 1)
+        _DeepColor1 ("Deep Current",  Color) = (0.043, 0.165, 0.290, 1)
+        _DeepColor2 ("Current",       Color) = (0.050, 0.270, 0.400, 1)
+        _DeepColor3 ("Bright Current", Color) = (0.070, 0.400, 0.480, 1)
+        _DeepLineColor ("Lines And Caustics", Color) = (0.120, 0.560, 0.600, 1)
+        _DeepVisibility ("Visibility", Range(0, 1)) = 1
+        _DeepScale ("Current Size", Range(2, 60)) = 13
+        _DeepSwirl ("Swirl", Range(0, 4)) = 2
+        _DeepSpeed ("Flow Speed", Range(0, 3)) = 1
+        _DeepParallax ("Depth Offset", Range(0, 5)) = 1.5
+        _DeepRefraction ("Refraction By Waves", Range(0, 3)) = 0.8
+        _DeepLines ("Contour Lines", Range(0, 1)) = 0.4
+        _DeepCaustics ("Caustics", Range(0, 1)) = 0.5
 
         [Header(Crest Foam)]
         _FoamThreshold ("Threshold", Range(0, 1)) = 0.35
@@ -77,13 +96,20 @@ Shader "Episeanter/Pixel Ocean"
             #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Lighting.hlsl"
             #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/DeclareDepthTexture.hlsl"
 
+            TEXTURE2D(_NoiseTex);
+            SAMPLER(sampler_NoiseTex);
+
             CBUFFER_START(UnityPerMaterial)
                 half4 _Color0, _Color1, _Color2, _Color3, _Color4;
                 half4 _FoamColor, _FoamShadeColor;
                 float _LightTint;
                 float _PixelDensity, _Dither;
                 float _WaveHeight, _WaveLength, _WaveSteepness, _WaveSpeed, _WindAngle;
+                float _WaveVariation, _WaveVariationScale;
                 float _Brightness, _HeightShade, _SlopeShade, _ShallowDepth, _ShallowAlpha;
+                half4 _DeepColor0, _DeepColor1, _DeepColor2, _DeepColor3, _DeepLineColor;
+                float _DeepVisibility, _DeepScale, _DeepSwirl, _DeepSpeed, _DeepParallax, _DeepRefraction;
+                float _DeepLines, _DeepCaustics;
                 float _FoamThreshold, _FoamAmount, _FoamScale;
                 float _ObjectFoamWidth, _ObjectFoamDepth, _ObjectFoamMaxHeight;
                 float _GlintAmount, _GlintFps;
@@ -93,6 +119,34 @@ Shader "Episeanter/Pixel Ocean"
             #define MAX_FOAM_EXCLUSIONS 16
             float4x4 _WaterFoamExclusionBoxes[MAX_FOAM_EXCLUSIONS];
             int _WaterFoamExclusionCount;
+
+            // ---------- Шум ----------
+            float2 Hash22(float2 p)
+            {
+                float3 q = frac(float3(p.xyx) * float3(0.1031, 0.1030, 0.0973));
+                q += dot(q, q.yzx + 33.33);
+                return frac((q.xx + q.yz) * q.zy);
+            }
+
+            // Запечённый бесшовный шум: четыре независимых поля, примерно 0..1.
+            // Единица p - одна ячейка шума, узор повторяется через 32 ячейки.
+            #define NOISE_PERIOD 32.0
+            float4 Noise(float2 p)
+            {
+                return SAMPLE_TEXTURE2D_LOD(_NoiseTex, sampler_NoiseTex, p / NOISE_PERIOD, 0);
+            }
+
+            // ---------- Течения ----------
+            // Общее поле для двух слоёв: снизу оно рисуется как течения,
+            // сверху решает, где волны выше. Шум искривлён шумом, отсюда завитки.
+            float CurrentField(float2 p)
+            {
+                float2 q = p / max(_DeepScale, 0.01);
+                float t = _Time.y * _DeepSpeed * 0.03;
+                float2 warp = Noise(q + float2(t, -t)).xy - 0.5;
+                float field = Noise(q * 1.4 + warp * _DeepSwirl + float2(-t, t) + 11.3).z;
+                return smoothstep(0.2, 0.8, field);
+            }
 
             // ---------- Волны ----------
             #define WAVE_COUNT 6
@@ -121,17 +175,40 @@ Shader "Episeanter/Pixel Ocean"
                 float ka = TWO_PI * _WaveHeight / (longest * WAVE_LENGTH_SUM);
                 float baseAngle = radians(_WindAngle);
 
+                // Шум крупнее самих волн, поэтому форма остаётся плавной,
+                // а сумма синусов перестаёт складываться в один и тот же узор.
+                float2 np = p / (longest * _WaveVariationScale);
+                float drift = _Time.y * _WaveSpeed * 0.04;
+                float2 bend = Noise(np + drift).xy - 0.5;
+                // Изгиб фронтов: каждая волна читает фазу из искривлённой точки.
+                float2 bent = p + bend * longest * _WaveVariationScale * 0.5 * _WaveVariation;
+                // Волны растут из течений нижнего слоя.
+                float weather = lerp(1.0, lerp(0.8, 1.35, CurrentField(p)), _WaveVariation);
+
+                // Сила каждой волны: своё поле на волну, шесть полей за два чтения.
+                float2 gp = np * 1.3;
+                float4 groupsA = Noise(gp + float2(drift, 9.7));
+                float4 groupsB = Noise(gp + float2(17.3, -drift));
+                float groups[WAVE_COUNT] = { groupsA.x, groupsA.y, groupsA.z, groupsA.w, groupsB.x, groupsB.y };
+
                 for (int i = 0; i < WAVE_COUNT; i++)
                 {
                     float k = TWO_PI / (longest * WaveLengths[i]);
                     float angle = baseAngle + WaveAngles[i];
                     float2 dir = float2(cos(angle), sin(angle));
-                    float phase = k * dot(dir, p) - sqrt(9.81 * k) * _WaveSpeed * _Time.y + WavePhases[i];
+                    float phase = k * dot(dir, bent) - sqrt(9.81 * k) * _WaveSpeed * _Time.y + WavePhases[i];
                     float s, c;
                     sincos(phase, s, c);
 
+                    // Каждая волна живёт своими группами: где-то сильнее, где-то почти гаснет.
+                    float amplitude = weather * lerp(1.0, lerp(0.45, 1.8, smoothstep(0.25, 0.75, groups[i])), _WaveVariation);
+                    // Снос ограничен, иначе сильные гребни вывернутся петлёй.
+                    float pinch = min(1.0, 1.25 / amplitude);
+                    s *= amplitude;
+                    c *= amplitude;
+
                     wave.offset.y += s * ka / k;
-                    wave.offset.xz += dir * c * _WaveSteepness / (k * WAVE_COUNT);
+                    wave.offset.xz += dir * c * pinch * _WaveSteepness / (k * WAVE_COUNT);
                     slope += dir * c * ka;
                     fold += s / WAVE_COUNT;
                 }
@@ -142,24 +219,6 @@ Shader "Episeanter/Pixel Ocean"
                 wave.height = wave.offset.y / max(_WaveHeight, 0.001);
                 wave.fold = fold;
                 return wave;
-            }
-
-            // ---------- Шум ----------
-            float2 Hash22(float2 p)
-            {
-                float3 q = frac(float3(p.xyx) * float3(0.1031, 0.1030, 0.0973));
-                q += dot(q, q.yzx + 33.33);
-                return frac((q.xx + q.yz) * q.zy);
-            }
-
-            float ValueNoise(float2 p)
-            {
-                float2 i = floor(p);
-                float2 f = frac(p);
-                f = f * f * (3.0 - 2.0 * f);
-                return lerp(
-                    lerp(Hash22(i).x, Hash22(i + float2(1, 0)).x, f.x),
-                    lerp(Hash22(i + float2(0, 1)).x, Hash22(i + float2(1, 1)).x, f.x), f.y);
             }
 
             // Расстояние до границы ячейки: 0 на кружеве пены.
@@ -250,6 +309,34 @@ Shader "Episeanter/Pixel Ocean"
                 return max(nearRing, farRing * 0.5);
             }
 
+            // ---------- Нижний слой ----------
+            half3 DeepLayer(float2 p, float density)
+            {
+                p = (floor(p * density) + 0.5) / density;
+                float field = CurrentField(p);
+
+                float level = field * 4.0;
+                int band = (int)min(level, 3.0);
+                half3 palette[4] = { _DeepColor0.rgb, _DeepColor1.rgb, _DeepColor2.rgb, _DeepColor3.rgb };
+                half3 color = palette[band];
+
+                // Чернильный контур на границах ступеней: толщина гуляет, местами рвётся.
+                float border = round(clamp(level, 1.0, 3.0));
+                float brush = Noise(p * 0.55 + 12.5).w;
+                float contour = step(abs(level - border), 0.14 * saturate(brush * 2.5 - 1.5 + _DeepLines));
+
+                // Каустика: изогнутая сетка, видна пятнами и только на светлых течениях.
+                float2 bend = Noise(p * 0.8 + 3.1).xy - 0.5;
+                float net = VoronoiEdge(p * 0.6 + bend * 1.6, _Time.y * 0.5 * _DeepSpeed);
+                float patches = saturate(Noise(p * 0.35 - _Time.y * 0.05 * _DeepSpeed).z * 3.0 - 1.2);
+                float caustic = step(net, 0.2 * _DeepCaustics * patches * saturate(field * 2.0 - 0.7));
+                // Нулевая ширина не должна оставлять случайных точек.
+                contour *= step(0.02, brush * 2.5 - 1.5 + _DeepLines);
+                caustic *= step(0.05, _DeepCaustics * patches * saturate(field * 2.0 - 0.7));
+
+                return lerp(color, _DeepLineColor.rgb, max(contour, caustic));
+            }
+
             struct Attributes
             {
                 float4 positionOS : POSITION;
@@ -293,7 +380,7 @@ Shader "Episeanter/Pixel Ocean"
                 // Склон, повёрнутый от солнца, "просвечивает", как гребень в SoT.
                 float2 sunDir = normalize(light.direction.xz + 1e-4);
                 float glow = -dot(wave.normal.xz, sunDir) * saturate(wave.height * 0.5 + 0.5);
-                float wobble = ValueNoise(p * 0.9 + _Time.y * 0.15) - 0.5;
+                float wobble = Noise(p * 0.9 + _Time.y * 0.15).w - 0.5;
 
                 float shade = 0.36 + _Brightness
                     + wave.height * _HeightShade * (1.0 - shallow * 0.6)
@@ -307,12 +394,25 @@ Shader "Episeanter/Pixel Ocean"
                 half3 palette[5] = { _Color0.rgb, _Color1.rgb, _Color2.rgb, _Color3.rgb, _Color4.rgb };
                 half3 color = palette[band];
                 float shallowStep = floor(shallow * 3.0 + 0.5) / 3.0;
+
+                // --- Нижний слой просвечивает в низинах, гребни его закрывают ---
+                static const float seeThrough[5] = { 1.0, 0.7, 0.3, 0.0, 0.0 };
+                float deepAmount = seeThrough[band] * _DeepVisibility * (1.0 - shallowStep);
+                // Слой дорогой: не считаем его под гребнями и когда он выключен.
+                [branch]
+                if (deepAmount > 0.001)
+                {
+                    float2 deepOffset = -viewDir.xz / max(viewDir.y, 0.25) * _DeepParallax
+                                        + wave.normal.xz * _DeepRefraction;
+                    color = lerp(color, DeepLayer(p + deepOffset, density), deepAmount);
+                }
                 float alpha = lerp(1.0, _ShallowAlpha, shallowStep);
 
                 // --- Пена: кружево Вороного, ширину линий задаёт маска ---
                 float edge = VoronoiEdge(p * _FoamScale + wobble * 0.6, _Time.y * 0.6);
                 float crest = saturate((wave.fold - _FoamThreshold) / max(1.0 - _FoamThreshold, 0.01));
-                float foam = crest * _FoamAmount * 2.0;
+                // Потолок оставляет в пене дырки даже на самых крутых гребнях.
+                float foam = min(crest * 1.2, 0.7) * _FoamAmount;
                 float objectFoam = ObjectFoam(positionWS);
                 // Внутреннее кольцо плотное, внешнее рвётся по рисунку.
                 foam = max(foam, objectFoam > 0.75 ? 0.5 : objectFoam * 0.3);
