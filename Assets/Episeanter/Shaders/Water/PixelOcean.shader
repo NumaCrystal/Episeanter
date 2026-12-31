@@ -1,0 +1,343 @@
+// Стилизованный пиксельный океан.
+// Геометрия движется плавно (Gerstner), а цвет, пена и блики считаются
+// один раз на "пиксель" мировой сетки, поэтому внутри клетки нет градиентов.
+Shader "Episeanter/Pixel Ocean"
+{
+    Properties
+    {
+        [Header(Palette)]
+        _Color0 ("Deep",        Color) = (0.043, 0.165, 0.290, 1)
+        _Color1 ("Dark Body",   Color) = (0.051, 0.263, 0.400, 1)
+        _Color2 ("Body",        Color) = (0.059, 0.361, 0.478, 1)
+        _Color3 ("Light Body",  Color) = (0.122, 0.651, 0.627, 1)
+        _Color4 ("Crest Glow",  Color) = (0.373, 0.890, 0.753, 1)
+        _FoamColor      ("Foam",        Color) = (0.949, 0.969, 0.910, 1)
+        _FoamShadeColor ("Foam Shade",  Color) = (0.640, 0.890, 0.840, 1)
+        _LightTint ("Sun Color Influence", Range(0, 1)) = 0.25
+
+        [Header(Pixels)]
+        _PixelDensity ("Pixels Per Unit", Float) = 16
+        _Dither ("Band Dithering", Range(0, 1)) = 0
+
+        [Header(Waves)]
+        _WaveHeight ("Height", Range(0, 3)) = 0.45
+        _WaveLength ("Longest Wave", Range(1, 60)) = 9
+        _WaveSteepness ("Steepness", Range(0, 1)) = 0.75
+        _WaveSpeed ("Speed", Range(0, 3)) = 0.6
+        _WindAngle ("Wind Angle", Range(0, 360)) = 60
+
+        [Header(Shading)]
+        _Brightness ("Brightness", Range(-1, 1)) = 0
+        _HeightShade ("Height Influence", Range(0, 2)) = 0.75
+        _SlopeShade ("Slope Glow", Range(0, 2)) = 0.6
+        _ShallowDepth ("Shallow Depth", Range(0.01, 10)) = 1.5
+        _ShallowAlpha ("Shallow Opacity", Range(0, 1)) = 0.85
+
+        [Header(Crest Foam)]
+        _FoamThreshold ("Threshold", Range(0, 1)) = 0.35
+        _FoamAmount ("Amount", Range(0, 1)) = 0.45
+        _FoamScale ("Pattern Scale", Float) = 1.3
+
+        [Header(Object Foam)]
+        _ObjectFoamWidth ("Width", Range(0, 2)) = 0.35
+        _ObjectFoamDepth ("Contact Depth", Range(0, 1)) = 0.15
+        _ObjectFoamMaxHeight ("Max Object Height", Range(0, 5)) = 1.25
+
+        [Header(Glints)]
+        _GlintAmount ("Amount", Range(0, 1)) = 0.45
+        _GlintFps ("Blink Rate", Range(1, 30)) = 6
+    }
+
+    SubShader
+    {
+        Tags
+        {
+            "RenderPipeline" = "UniversalPipeline"
+            "RenderType" = "Transparent"
+            "Queue" = "Transparent-100"
+            "IgnoreProjector" = "True"
+        }
+
+        Pass
+        {
+            Name "PixelOcean"
+            Tags { "LightMode" = "UniversalForward" }
+
+            Blend SrcAlpha OneMinusSrcAlpha
+            ZWrite On
+            Cull Back
+
+            HLSLPROGRAM
+            #pragma target 3.5
+            #pragma vertex Vert
+            #pragma fragment Frag
+            #pragma multi_compile _ _MAIN_LIGHT_SHADOWS _MAIN_LIGHT_SHADOWS_CASCADE
+
+            #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
+            #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Lighting.hlsl"
+            #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/DeclareDepthTexture.hlsl"
+
+            CBUFFER_START(UnityPerMaterial)
+                half4 _Color0, _Color1, _Color2, _Color3, _Color4;
+                half4 _FoamColor, _FoamShadeColor;
+                float _LightTint;
+                float _PixelDensity, _Dither;
+                float _WaveHeight, _WaveLength, _WaveSteepness, _WaveSpeed, _WindAngle;
+                float _Brightness, _HeightShade, _SlopeShade, _ShallowDepth, _ShallowAlpha;
+                float _FoamThreshold, _FoamAmount, _FoamScale;
+                float _ObjectFoamWidth, _ObjectFoamDepth, _ObjectFoamMaxHeight;
+                float _GlintAmount, _GlintFps;
+            CBUFFER_END
+
+            // Заполняет WaterFoamExclusion: мир -> единичный куб вокруг объекта.
+            #define MAX_FOAM_EXCLUSIONS 16
+            float4x4 _WaterFoamExclusionBoxes[MAX_FOAM_EXCLUSIONS];
+            int _WaterFoamExclusionCount;
+
+            // ---------- Волны ----------
+            #define WAVE_COUNT 6
+            static const float WaveLengths[WAVE_COUNT] = { 1.0, 0.71, 0.47, 0.33, 0.22, 0.15 };
+            static const float WaveAngles[WAVE_COUNT]  = { 0.0, 0.62, -0.48, 1.15, -1.05, 0.30 };
+            static const float WavePhases[WAVE_COUNT]  = { 0.0, 1.7, 4.1, 2.6, 5.3, 0.9 };
+            #define WAVE_LENGTH_SUM 2.88
+
+            struct Wave
+            {
+                float3 offset;
+                float3 normal;
+                float height; // -1..1
+                float fold;   // -1..1, положительное там, где волна сжимается
+            };
+
+            Wave EvaluateWaves(float2 p)
+            {
+                Wave wave;
+                wave.offset = 0;
+                float2 slope = 0;
+                float fold = 0;
+
+                float longest = max(_WaveLength, 0.01);
+                // Амплитуда пропорциональна длине, поэтому k*a у всех волн одинаковое.
+                float ka = TWO_PI * _WaveHeight / (longest * WAVE_LENGTH_SUM);
+                float baseAngle = radians(_WindAngle);
+
+                for (int i = 0; i < WAVE_COUNT; i++)
+                {
+                    float k = TWO_PI / (longest * WaveLengths[i]);
+                    float angle = baseAngle + WaveAngles[i];
+                    float2 dir = float2(cos(angle), sin(angle));
+                    float phase = k * dot(dir, p) - sqrt(9.81 * k) * _WaveSpeed * _Time.y + WavePhases[i];
+                    float s, c;
+                    sincos(phase, s, c);
+
+                    wave.offset.y += s * ka / k;
+                    wave.offset.xz += dir * c * _WaveSteepness / (k * WAVE_COUNT);
+                    slope += dir * c * ka;
+                    fold += s / WAVE_COUNT;
+                }
+
+                // Без высоты нет и горизонтального сноса.
+                wave.offset.xz *= saturate(_WaveHeight * 10.0);
+                wave.normal = normalize(float3(-slope.x, max(1.0 - _WaveSteepness * fold, 0.1), -slope.y));
+                wave.height = wave.offset.y / max(_WaveHeight, 0.001);
+                wave.fold = fold;
+                return wave;
+            }
+
+            // ---------- Шум ----------
+            float2 Hash22(float2 p)
+            {
+                float3 q = frac(float3(p.xyx) * float3(0.1031, 0.1030, 0.0973));
+                q += dot(q, q.yzx + 33.33);
+                return frac((q.xx + q.yz) * q.zy);
+            }
+
+            float ValueNoise(float2 p)
+            {
+                float2 i = floor(p);
+                float2 f = frac(p);
+                f = f * f * (3.0 - 2.0 * f);
+                return lerp(
+                    lerp(Hash22(i).x, Hash22(i + float2(1, 0)).x, f.x),
+                    lerp(Hash22(i + float2(0, 1)).x, Hash22(i + float2(1, 1)).x, f.x), f.y);
+            }
+
+            // Расстояние до границы ячейки: 0 на кружеве пены.
+            float VoronoiEdge(float2 p, float time)
+            {
+                float2 cell = floor(p);
+                float2 local = p - cell;
+                float f1 = 8.0;
+                float f2 = 8.0;
+                for (int y = -1; y <= 1; y++)
+                {
+                    for (int x = -1; x <= 1; x++)
+                    {
+                        float2 g = float2(x, y);
+                        float2 o = 0.5 + 0.4 * sin(time + TWO_PI * Hash22(cell + g));
+                        float d = length(g + o - local);
+                        if (d < f1) { f2 = f1; f1 = d; }
+                        else if (d < f2) { f2 = d; }
+                    }
+                }
+                return f2 - f1;
+            }
+
+            float Bayer4(float2 pixel)
+            {
+                static const float m[16] = { 0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5 };
+                uint2 i = uint2(int2(pixel) & 3);
+                return (m[i.y * 4 + i.x] + 0.5) / 16.0 - 0.5;
+            }
+
+            // ---------- Глубина сцены ----------
+            // Через мировую позицию, поэтому работает и в орто, и в перспективе.
+            float3 ScenePosition(float2 uv)
+            {
+                float depth = SampleSceneDepth(uv);
+                #if !UNITY_REVERSED_Z
+                    depth = lerp(UNITY_NEAR_CLIP_VALUE, 1.0, depth);
+                #endif
+                return ComputeWorldSpacePosition(uv, depth, UNITY_MATRIX_I_VP);
+            }
+
+            float2 WorldToScreenUV(float3 positionWS)
+            {
+                return ComputeNormalizedDeviceCoordinates(positionWS, UNITY_MATRIX_VP);
+            }
+
+            bool IsFoamExcluded(float3 positionWS)
+            {
+                int count = min(_WaterFoamExclusionCount, MAX_FOAM_EXCLUSIONS);
+                for (int i = 0; i < count; i++)
+                {
+                    float3 local = abs(mul(_WaterFoamExclusionBoxes[i], float4(positionWS, 1.0)).xyz);
+                    if (all(local <= 0.5))
+                        return true;
+                }
+                return false;
+            }
+
+            // 1 - объект касается воды в этой точке её поверхности.
+            float ObjectAt(float3 waterPosition)
+            {
+                float2 uv = WorldToScreenUV(waterPosition);
+                if (any(uv <= 0.0) || any(uv >= 1.0))
+                    return 0.0;
+                float3 scene = ScenePosition(uv);
+                float height = scene.y - waterPosition.y;
+                if (height < -_ObjectFoamDepth || height > _ObjectFoamMaxHeight)
+                    return 0.0;
+                return IsFoamExcluded(scene) ? 0.0 : 1.0;
+            }
+
+            // 1 вплотную к объекту, 0.5 на внешнем кольце, 0 дальше.
+            float ObjectFoam(float3 center)
+            {
+                if (_ObjectFoamWidth <= 0.0)
+                    return 0.0;
+
+                float nearRing = ObjectAt(center);
+                float farRing = 0.0;
+                for (int i = 0; i < 8; i++)
+                {
+                    float s, c;
+                    sincos(i * (TWO_PI / 8.0), s, c);
+                    float3 dir = float3(c, 0, s) * _ObjectFoamWidth;
+                    nearRing = max(nearRing, ObjectAt(center + dir * 0.4));
+                    farRing = max(farRing, ObjectAt(center + dir));
+                }
+                return max(nearRing, farRing * 0.5);
+            }
+
+            struct Attributes
+            {
+                float4 positionOS : POSITION;
+            };
+
+            struct Varyings
+            {
+                float4 positionCS : SV_POSITION;
+                float3 restWS : TEXCOORD0; // позиция до смещения волной
+            };
+
+            Varyings Vert(Attributes input)
+            {
+                Varyings output;
+                float3 rest = TransformObjectToWorld(input.positionOS.xyz);
+                output.restWS = rest;
+                output.positionCS = TransformWorldToHClip(rest + EvaluateWaves(rest.xz).offset);
+                return output;
+            }
+
+            half4 Frag(Varyings input) : SV_Target
+            {
+                // Всё ниже считается в центре пикселя мировой сетки.
+                float density = max(_PixelDensity, 0.01);
+                float2 pixel = floor(input.restWS.xz * density);
+                float2 p = (pixel + 0.5) / density;
+
+                Wave wave = EvaluateWaves(p);
+                float3 positionWS = float3(p.x, input.restWS.y, p.y) + wave.offset;
+                float3 viewDir = GetWorldSpaceNormalizeViewDir(positionWS);
+                Light light = GetMainLight(TransformWorldToShadowCoord(positionWS));
+
+                // --- Глубина воды ---
+                // Если центр клетки закрыт объектом, берём глубину под самим фрагментом.
+                float waterDepth = positionWS.y - ScenePosition(WorldToScreenUV(positionWS)).y;
+                if (waterDepth < 0.0)
+                    waterDepth = positionWS.y - ScenePosition(input.positionCS.xy / _ScaledScreenParams.xy).y;
+                float shallow = saturate(1.0 - waterDepth / _ShallowDepth);
+
+                // --- Ступенчатый цвет ---
+                // Склон, повёрнутый от солнца, "просвечивает", как гребень в SoT.
+                float2 sunDir = normalize(light.direction.xz + 1e-4);
+                float glow = -dot(wave.normal.xz, sunDir) * saturate(wave.height * 0.5 + 0.5);
+                float wobble = ValueNoise(p * 0.9 + _Time.y * 0.15) - 0.5;
+
+                float shade = 0.36 + _Brightness
+                    + wave.height * _HeightShade * (1.0 - shallow * 0.6)
+                    + glow * _SlopeShade
+                    + wobble * 0.18
+                    + shallow * 0.6;
+                shade -= step(light.shadowAttenuation, 0.5) * 0.25;
+                shade += Bayer4(pixel) * _Dither * 0.2;
+
+                int band = (int)clamp(floor(shade * 5.0), 0.0, 4.0);
+                half3 palette[5] = { _Color0.rgb, _Color1.rgb, _Color2.rgb, _Color3.rgb, _Color4.rgb };
+                half3 color = palette[band];
+                float shallowStep = floor(shallow * 3.0 + 0.5) / 3.0;
+                float alpha = lerp(1.0, _ShallowAlpha, shallowStep);
+
+                // --- Пена: кружево Вороного, ширину линий задаёт маска ---
+                float edge = VoronoiEdge(p * _FoamScale + wobble * 0.6, _Time.y * 0.6);
+                float crest = saturate((wave.fold - _FoamThreshold) / max(1.0 - _FoamThreshold, 0.01));
+                float foam = crest * _FoamAmount * 2.0;
+                float objectFoam = ObjectFoam(positionWS);
+                // Внутреннее кольцо плотное, внешнее рвётся по рисунку.
+                foam = max(foam, objectFoam > 0.75 ? 0.5 : objectFoam * 0.3);
+
+                float foamShade = step(edge, foam * 1.5) * step(0.02, foam);
+                float foamCore = step(edge, foam) * step(0.02, foam);
+                color = lerp(color, _FoamShadeColor.rgb, foamShade);
+                color = lerp(color, _FoamColor.rgb, foamCore);
+
+                // --- Блики: короткие штрихи, вспыхивающие кадрами ---
+                float2 dash = floor(pixel / float2(3.0, 1.0));
+                float frame = floor(_Time.y * _GlintFps + Hash22(dash).y * 8.0);
+                float random = Hash22(dash + frame * 17.0).x;
+                float3 halfDir = normalize(light.direction + viewDir);
+                float sun = saturate((dot(wave.normal, halfDir) - 0.9) * 10.0);
+                float glint = step(1.0 - _GlintAmount * 0.12 * sun * sun, random) * light.shadowAttenuation;
+                color = lerp(color, _FoamColor.rgb, step(0.5, glint));
+
+                alpha = max(alpha, max(foamShade, step(0.5, glint)));
+
+                half3 sunColor = light.color / max(Max3(light.color.r, light.color.g, light.color.b), 0.001);
+                color *= lerp(half3(1, 1, 1), sunColor, _LightTint);
+                return half4(color, alpha);
+            }
+            ENDHLSL
+        }
+    }
+}
