@@ -6,6 +6,7 @@
 - [docs/architecture.md](docs/architecture.md): сборки, модули, EventBus, сеть, как добавить сообщение или тайл
 - [docs/grids.md](docs/grids.md): острова и корабли, тайлы, основа острова, отрисовка, физика
 - [docs/water.md](docs/water.md): вода, волны, берег, погода и время суток
+- [docs/later.md](docs/later.md): отложенное: настройки графики и оптимизация
 
 ## Где что лежит
 
