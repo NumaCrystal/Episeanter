@@ -150,24 +150,7 @@ Shader "Episeanter/Pixel Calm Water"
             "IgnoreProjector" = "True"
         }
 
-        Pass
-        {
-            Name "PixelCalmWater"
-            Tags { "LightMode" = "UniversalForward" }
-
-            Blend Off
-            ZWrite On
-            Cull Back
-
-            HLSLPROGRAM
-            #pragma target 3.5
-            #pragma vertex Vert
-            #pragma fragment Frag
-            #pragma multi_compile_fragment _ _MAIN_LIGHT_SHADOWS _MAIN_LIGHT_SHADOWS_CASCADE
-            #pragma multi_compile_fragment _ _ADDITIONAL_LIGHTS
-            #pragma multi_compile_fragment _ _ADDITIONAL_LIGHT_SHADOWS
-            #pragma multi_compile_fragment _ _CLUSTER_LIGHT_LOOP
-
+        HLSLINCLUDE
             #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
             #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Lighting.hlsl"
             #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/DeclareDepthTexture.hlsl"
@@ -613,35 +596,20 @@ Shader "Episeanter/Pixel Calm Water"
                 return ring;
             }
 
-            struct Attributes
+            // Клетка мировой сетки, в которой лежит точка воды.
+            float2 CellOf(float2 positionXZ)
             {
-                float4 positionOS : POSITION;
-            };
-
-            struct Varyings
-            {
-                float4 positionCS : SV_POSITION;
-                float3 restWS : TEXCOORD0; // позиция до смещения волной
-            };
-
-            Varyings Vert(Attributes input)
-            {
-                Varyings output;
-                float3 rest = TransformObjectToWorld(input.positionOS.xyz);
-                output.restWS = rest;
-                float open = OpenWater(rest.xz);
-                float3 positionWS = rest + WaveOffset(rest.xz, CurrentField(rest.xz)) * open;
-                positionWS.y += WakeLift(positionWS.xz) * open;
-                output.positionCS = TransformWorldToHClip(positionWS);
-                return output;
+                return floor(positionXZ * max(_PixelDensity, 0.01));
             }
 
-            half4 Frag(Varyings input) : SV_Target
+            // Цвет клетки. screenUV - точка экрана, которую рисуем: нужна, если центр клетки закрыт объектом.
+            // Кто считает клетки заранее, её не знает и передаёт -1. Тогда для такой клетки альфа будет 0.
+            half4 ShadeCell(float2 cell, float level, float2 screenUV)
             {
                 // Всё ниже считается в центре пикселя мировой сетки.
                 float density = max(_PixelDensity, 0.01);
-                float2 p = (floor(input.restWS.xz * density) + 0.5) / density;
                 float texel = 1.0 / density;
+                float2 p = (cell + 0.5) / density;
 
                 // Рябь живёт кадрами, как спрайтовая анимация.
                 float time = floor(WATER_TIME * _RippleFps) / _RippleFps * _RippleSpeed;
@@ -691,13 +659,16 @@ Shader "Episeanter/Pixel Calm Water"
                     : color * (1.0 + relief * 0.08);
 
                 // --- Глубина: дно и затопленное видны мягкими ступенями и тонут в цвете воды ---
-                float3 positionWS = float3(p.x, input.restWS.y, p.y) + offset;
+                float3 positionWS = float3(p.x, level, p.y) + offset;
                 float2 uv = WorldToScreenUV(positionWS);
                 float waterDepth = positionWS.y - ScenePosition(uv).y;
                 // Центр клетки закрыт объектом: берём то, что под самим фрагментом.
                 if (waterDepth < 0.0)
                 {
-                    uv = input.positionCS.xy / _ScaledScreenParams.xy;
+                    [branch]
+                    if (screenUV.x < 0.0)
+                        return 0;
+                    uv = screenUV;
                     waterDepth = max(positionWS.y - ScenePosition(uv).y, 0.0);
                 }
 
@@ -728,7 +699,7 @@ Shader "Episeanter/Pixel Calm Water"
                     float2 sway = Noise(float2(p.x * 0.6, p.y * 3.2) + float2(time * 0.35, -time * 0.9)).xy - 0.5;
                     // Сдвиг на целые пиксели, чтобы картинка осталась пиксельной.
                     float2 shift = round((sway * float2(1.0, 0.6) * _ReflectionWobble + clamp(tilt * 0.5, -0.35, 0.35)) * density) * texel;
-                    half4 reflection = ReflectionAt(float3(p.x + shift.x, input.restWS.y, p.y + shift.y));
+                    half4 reflection = ReflectionAt(float3(p.x + shift.x, level, p.y + shift.y));
                     float torn = Noise(float2(p.x * 1.1, p.y * 4.5) + float2(-time * 0.3, time * 0.8) + 61.9).z;
                     float mirror = reflection.a * _ReflectionAmount * lerp(1.0, 0.45, smoothstep(0.55, 0.62, torn));
                     color = lerp(color, reflection.rgb * _ReflectionTint.rgb, mirror);
@@ -847,6 +818,114 @@ Shader "Episeanter/Pixel Calm Water"
                 color = water + pools * (color * 1.2 + 0.11 + strand * 0.3);
 
                 return half4(color, 1);
+            }
+        ENDHLSL
+
+        Pass
+        {
+            Name "PixelCalmWater"
+            Tags { "LightMode" = "UniversalForward" }
+
+            Blend Off
+            ZWrite On
+            Cull Back
+
+            HLSLPROGRAM
+            #pragma target 3.5
+            #pragma vertex Vert
+            #pragma fragment Frag
+            #pragma multi_compile_fragment _ _MAIN_LIGHT_SHADOWS _MAIN_LIGHT_SHADOWS_CASCADE
+            #pragma multi_compile_fragment _ _ADDITIONAL_LIGHTS
+            #pragma multi_compile_fragment _ _ADDITIONAL_LIGHT_SHADOWS
+            #pragma multi_compile_fragment _ _CLUSTER_LIGHT_LOOP
+
+            // Заполняет WaterCells: цвета клеток, посчитанные заранее. Без него каждый пиксель считает цвет сам.
+            TEXTURE2D(_WaterCells);
+            float4 _WaterCellsRect; // первая клетка, размер в клетках, 0 - текстуры нет
+
+            struct Attributes
+            {
+                float4 positionOS : POSITION;
+            };
+
+            struct Varyings
+            {
+                float4 positionCS : SV_POSITION;
+                float3 restWS : TEXCOORD0; // позиция до смещения волной
+            };
+
+            Varyings Vert(Attributes input)
+            {
+                Varyings output;
+                float3 rest = TransformObjectToWorld(input.positionOS.xyz);
+                output.restWS = rest;
+                float open = OpenWater(rest.xz);
+                float3 positionWS = rest + WaveOffset(rest.xz, CurrentField(rest.xz)) * open;
+                positionWS.y += WakeLift(positionWS.xz) * open;
+                output.positionCS = TransformWorldToHClip(positionWS);
+                return output;
+            }
+
+            half4 Frag(Varyings input) : SV_Target
+            {
+                float2 cell = CellOf(input.restWS.xz);
+                float2 index = cell - _WaterCellsRect.xy;
+                [branch]
+                if (all(index >= 0.0) && all(index < _WaterCellsRect.zw))
+                {
+                    half4 ready = LOAD_TEXTURE2D(_WaterCells, index);
+                    [branch]
+                    if (ready.a > 0.5)
+                        return ready;
+                }
+                return ShadeCell(cell, input.restWS.y, input.positionCS.xy / _ScaledScreenParams.xy);
+            }
+            ENDHLSL
+        }
+
+        // Вид на воду сверху, по текселю на клетку. URP этот проход не рисует, его вызывает WaterCells.
+        Pass
+        {
+            Name "WaterCells"
+            Tags { "LightMode" = "WaterCells" }
+
+            Blend Off
+            ZWrite Off
+            ZTest Always
+            Cull Off
+
+            HLSLPROGRAM
+            #pragma target 3.5
+            #pragma vertex Vert
+            #pragma fragment Frag
+            #pragma multi_compile_fragment _ _MAIN_LIGHT_SHADOWS _MAIN_LIGHT_SHADOWS_CASCADE
+            #pragma multi_compile_fragment _ _ADDITIONAL_LIGHTS
+            #pragma multi_compile_fragment _ _ADDITIONAL_LIGHT_SHADOWS
+            #pragma multi_compile_fragment _ _CLUSTER_LIGHT_LOOP
+
+            float4 _WaterCellsTarget; // первая клетка, размер текстуры в клетках
+
+            struct Varyings
+            {
+                float4 positionCS : SV_POSITION;
+                float3 restWS : TEXCOORD0;
+            };
+
+            Varyings Vert(float4 positionOS : POSITION)
+            {
+                Varyings output;
+                output.restWS = TransformObjectToWorld(positionOS.xyz);
+                float2 uv = (output.restWS.xz * max(_PixelDensity, 0.01) - _WaterCellsTarget.xy) / _WaterCellsTarget.zw;
+                #if UNITY_UV_STARTS_AT_TOP
+                    uv.y = 1.0 - uv.y;
+                #endif
+                output.positionCS = float4(uv * 2.0 - 1.0, 0.5, 1.0);
+                return output;
+            }
+
+            half4 Frag(Varyings input) : SV_Target
+            {
+                return ShadeCell(CellOf(input.restWS.xz), input.restWS.y, -1.0);
             }
             ENDHLSL
         }

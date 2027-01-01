@@ -37,7 +37,12 @@ namespace Episeanter.Content.Shared.Water
         public void Dispose() => All.Remove(this);
 
         /// <summary>Тайлы изменились, затишье нужно пересчитать.</summary>
-        public void Refresh() => _dirty = true;
+        public void Refresh()
+        {
+            // Берег острова задаёт основа, а она не меняется.
+            if (!_grid.Data.HasFoundation)
+                _dirty = true;
+        }
 
         /// <summary>Насколько стихли волны в точке: 0 - открытая вода, 1 - полный штиль.</summary>
         public static float GetCalm(Vector2 positionXZ, float level, float distance)
