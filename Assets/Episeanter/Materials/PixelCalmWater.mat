@@ -63,6 +63,9 @@ Material:
     - _RippleSize: 1.9
     - _RippleSpeed: 0.6
     - _RippleStrength: 0.55
+    - _ShadowAmount: 0.8
+    - _ShadowLength: 0.45
+    - _ShadowWobble: 0.4
     - _ShoreCalm: 1
     - _ShoreDistance: 2.5
     - _ToneSteps: 12
@@ -84,6 +87,7 @@ Material:
     - _GlintColor: {r: 0.5, g: 0.73, b: 0.87, a: 1}
     - _RippleColor: {r: 0.18, g: 0.52, b: 0.66, a: 1}
     - _ReflectionTint: {r: 0.3, g: 0.44, b: 0.66, a: 1}
+    - _ShadowTint: {r: 0.35, g: 0.43, b: 0.62, a: 1}
     - _UnderwaterTint: {r: 0.28, g: 0.66, b: 0.9, a: 1}
   m_BuildTextureStacks: []
   m_AllowLocking: 1

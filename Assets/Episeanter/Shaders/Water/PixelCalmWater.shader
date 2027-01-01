@@ -68,6 +68,14 @@ Shader "Episeanter/Pixel Calm Water"
         _LightSteps ("Steps", Range(2, 12)) = 5
         _LightRoughness ("Edge Roughness", Range(0, 1)) = 0.5
 
+        // Падают от главного света сцены, если у него включены тени.
+        [Header(Shadows)]
+        _ShadowTint ("Tint", Color) = (0.350, 0.430, 0.620, 1)
+        _ShadowAmount ("Amount", Range(0, 1)) = 0.8
+        // Борта низкие, и честная тень вышла бы в пару пикселей. Это прибавка к её длине, в юнитах.
+        _ShadowLength ("Extra Length", Range(0, 2)) = 0.45
+        _ShadowWobble ("Wobble", Range(0, 1)) = 0.4
+
         [Header(Reflections. Need WaterReflection Component)]
         _ReflectionTint ("Tint", Color) = (0.300, 0.440, 0.660, 1)
         _ReflectionAmount ("Amount", Range(0, 1)) = 0.6
@@ -144,6 +152,8 @@ Shader "Episeanter/Pixel Calm Water"
                 half4 _FoamColor;
                 float _FoamAmount, _FoamHoles;
                 float _FlowOrder, _FlowSpeed, _FlowBend, _FlowPush, _FlowChange;
+                half4 _ShadowTint;
+                float _ShadowAmount, _ShadowLength, _ShadowWobble;
                 half4 _ReflectionTint;
                 float _ReflectionAmount, _ReflectionWobble;
                 half4 _UnderwaterTint, _EdgeColor;
@@ -382,6 +392,52 @@ Shader "Episeanter/Pixel Calm Water"
                     LIGHT_LOOP_END
                 #endif
                 return pools;
+            }
+
+            #if defined(_MAIN_LIGHT_SHADOWS) || defined(_MAIN_LIGHT_SHADOWS_CASCADE)
+            // Освещена ли точка. along - отрезок в сторону света, на который тень удлиняется.
+            float SunLit(float3 positionWS, float2 along)
+            {
+                float lit = 1.0;
+                for (int i = 0; i < 4; i++)
+                {
+                    float2 shift = along * (i / 3.0);
+                    float3 tap = positionWS + float3(shift.x, 0, shift.y);
+                    lit = min(lit, MainLightShadow(TransformWorldToShadowCoord(tap), tap, half4(1, 1, 1, 1), half4(0, 0, 0, 0)));
+                }
+                return lit;
+            }
+            #endif
+
+            // Тень от главного света: 0 - освещено, 1 - полная тень, край в пару пикселей.
+            float SunShadow(float3 positionWS, float texel)
+            {
+                #if defined(_MAIN_LIGHT_SHADOWS) || defined(_MAIN_LIGHT_SHADOWS_CASCADE)
+                    Light sun = GetMainLight();
+                    // Ночью тени пропадают: и когда солнце погашено, и когда оно ушло за горизонт.
+                    float strength = saturate(Max3(sun.color.r, sun.color.g, sun.color.b)) * smoothstep(0.0, 0.12, sun.direction.y);
+                    [branch]
+                    if (strength <= 0.0)
+                        return 0.0;
+                    // Чуть ближе к свету: иначе клетки, задетые бортом, темнеют и на освещённой стороне.
+                    positionWS += sun.direction * texel * 1.5;
+                    // Тень удлиняется, если искать её ещё и ближе к предмету, в сторону света.
+                    float2 along = sun.direction.xz / max(length(sun.direction.xz), 0.001) * _ShadowLength;
+                    // Открытой воде хватает одной проверки, мягкий край считаем только в самой тени.
+                    float center = SunLit(positionWS, along);
+                    [branch]
+                    if (center > 0.99)
+                        return 0.0;
+                    float lit = 0.0;
+                    for (int i = 0; i < 4; i++)
+                    {
+                        float2 corner = (float2(i & 1, i >> 1) - 0.5) * texel * 1.5;
+                        lit += SunLit(positionWS + float3(corner.x, 0, corner.y), along);
+                    }
+                    return (1.0 - floor(lit + 0.5) * 0.25) * strength;
+                #else
+                    return 0.0;
+                #endif
             }
 
             float2 WorldToScreenUV(float3 positionWS)
@@ -661,6 +717,18 @@ Shader "Episeanter/Pixel Calm Water"
                     // Набежавшая волна разжигает кромку, отхлынувшая гасит.
                     glow *= clamp(1.0 + relief * 0.35, 0.7, 1.25);
                     color = lerp(color, _EdgeColor.rgb, saturate(glow * _EdgeAmount));
+                }
+
+                // --- Тени: ложатся поверх пены и кромки, рябь сдвигает их целыми пикселями ---
+                [branch]
+                if (_ShadowAmount > 0.0)
+                {
+                    float2 sway = (Noise(float2(p.x * 0.9, p.y * 2.6) + float2(time * 0.3, -time * 0.7) + 71.3).xy - 0.5) * 0.5 + tilt * 0.3;
+                    sway = round(sway * _ShadowWobble * density) * texel;
+                    float shadow = SunShadow(positionWS + float3(sway.x, 0, sway.y), texel) * _ShadowAmount;
+                    // Дно под водой уже затенено самой сценой.
+                    shadow *= 1.0 - visible * 0.6;
+                    color *= lerp(1.0, _ShadowTint.rgb, shadow);
                 }
 
                 // --- Свет: вода светлеет и берёт оттенок источника, прожилки ловят его сильнее ---
