@@ -56,11 +56,11 @@ Shader "Episeanter/Pixel Calm Water"
         _WakeShade ("Ripple Visibility", Range(0, 3)) = 1
         _WakeDistort ("Distortion", Range(0, 3)) = 0.8
 
-        [Header(Trail Of Moving Objects)]
-        _TrailColor ("Near Hull", Color) = (0.150, 0.480, 0.950, 1)
-        _TrailFadeColor ("Far End", Color) = (0.080, 0.330, 0.740, 1)
-        _TrailAmount ("Brightness", Range(0, 1)) = 0.9
-        _TrailTear ("Tearing", Range(0, 1)) = 0.7
+        // Сколько пена живёт и как расползается, задаёт WaterWakeField.
+        [Header(Foam Of Moving Objects)]
+        _FoamColor ("Color", Color) = (0.560, 0.800, 0.930, 1)
+        _FoamAmount ("Brightness", Range(0, 1)) = 0.6
+        _FoamHoles ("Holes", Range(0, 1)) = 0.8
 
         [Header(Point And Spot Lights)]
         _LightAmount ("Brightness", Range(0, 2)) = 1
@@ -136,11 +136,12 @@ Shader "Episeanter/Pixel Calm Water"
                 float _PatchContrast, _HeightShade, _ToneSteps;
                 float _RippleAmount, _RippleStrength, _RippleSize, _RippleSpeed, _RippleFps, _GlintAmount;
                 float _WakeHeight, _WakeShade, _WakeDistort;
+                half4 _FoamColor;
+                float _FoamAmount, _FoamHoles;
                 float _FlowOrder, _FlowSpeed, _FlowBend, _FlowPush, _FlowChange;
                 half4 _ReflectionTint;
                 float _ReflectionAmount, _ReflectionWobble;
-                half4 _UnderwaterTint, _EdgeColor, _TrailColor, _TrailFadeColor;
-                float _TrailAmount, _TrailTear;
+                half4 _UnderwaterTint, _EdgeColor;
                 float _LightAmount, _LightReach, _LightSteps, _LightRoughness;
                 float _ClarityDepth, _Clarity, _Refraction;
                 float _EdgeAmount, _ContactDepth, _ObjectMaxHeight, _RingAmount, _RingRadius, _RingSpeed;
@@ -274,18 +275,17 @@ Shader "Episeanter/Pixel Calm Water"
                 return saturate(1.15 - abs(f) / max(steep, 0.0001)) * smoothstep(0.35, 0.9, steep / e);
             }
 
-            // ---------- След ----------
-            // Маску рисует WaterWakeField. Без него размер области нулевой и следа нет.
-            TEXTURE2D(_WaterWakeTrail);
+            // ---------- Пена ----------
+            TEXTURE2D(_WaterWakeFoam);
             float4 _WaterWakeRect; // xz начала, 1 / размер, размер текселя
 
-            // 1 у борта, к концу линии 0.
-            float TrailAt(float2 positionXZ)
+            // Количество пены 0..1: копится под движущимся корпусом, за кормой расползается и тает.
+            float FoamAt(float2 positionXZ)
             {
                 float2 uv = (positionXZ - _WaterWakeRect.xy) * _WaterWakeRect.z;
                 if (_WaterWakeRect.z <= 0.0 || any(uv <= 0.0) || any(uv >= 1.0))
                     return 0.0;
-                return SAMPLE_TEXTURE2D_LOD(_WaterWakeTrail, sampler_LinearClamp, uv, 0).x;
+                return SAMPLE_TEXTURE2D_LOD(_WaterWakeFoam, sampler_LinearClamp, uv, 0).x;
             }
 
             // ---------- Волны от объектов ----------
@@ -580,17 +580,25 @@ Shader "Episeanter/Pixel Calm Water"
                 float glint = strand * smoothstep(0.0, 0.12, sparkle - (1.0 - _GlintAmount * 0.8));
                 color = lerp(color, _GlintColor.rgb, glint * 0.8);
 
-                // --- След: свежая линия сплошная, старая рвётся на пиксели и гаснет ---
-                // Мелкий шум сдвигает чтение на пиксель-другой, и ровный край становится рваным.
-                float2 fray = (Noise(p * 5.3 + 23.1).zw - 0.5) * 5.0 * texel * _TrailTear;
-                float trail = TrailAt(positionWS.xz + fray + tilt * 0.22);
+                // --- Пена: свежая плотная, дальше расползается, редеет и остаётся кружевом и пузырьками ---
+                float foam = FoamAt(positionWS.xz + tilt * 0.22);
                 [branch]
-                if (trail > 0.01)
+                if (foam > 0.01)
                 {
-                    float rip = Noise(p * 3.7 + 41.3).x * 0.6 + Noise(p * 9.0 + 13.7).y * 0.4;
-                    float body = saturate((trail * 1.5 - rip * _TrailTear) * 4.0);
-                    body = floor(body * (0.35 + 0.65 * trail) * 10.0 + 0.5) / 10.0;
-                    color = lerp(color, lerp(_TrailFadeColor.rgb, _TrailColor.rgb, trail), body * _TrailAmount);
+                    // Два завихрения разного размера ломают рисунок, чтобы в нём не было порядка.
+                    float2 curl = p + (Noise(p * 0.6 + time * 0.2 + 11.9).xy - 0.5) * 1.1;
+                    curl += (Noise(curl * 1.9 - time * 0.3 + 37.1).zw - 0.5) * 0.4;
+                    float4 cells = Noise(curl * 2.3 + 53.3);
+                    float lace = saturate(abs(cells.x - cells.y) * 3.5);
+                    float bubbles = Noise(p * 7.9 + 29.7).z;
+                    float patches = Noise(curl * 0.8 + 83.7).w;
+                    float holes = lerp(0.35, lace * 0.75 + bubbles * 0.4 + (patches - 0.5) * 0.7, _FoamHoles);
+                    // Корень растягивает редкую пену: она видна на большой площади, но бледная.
+                    float thin = sqrt(foam);
+                    float body = smoothstep(0.0, 0.5, thin * 1.15 - holes) * lerp(0.12, 1.0, foam);
+                    body = max(body, foam * (0.08 + bubbles * 0.3));
+                    body = floor(body * 24.0 + 0.5) / 24.0;
+                    color = lerp(color, _FoamColor.rgb, body * _FoamAmount);
                 }
 
                 // --- Кромка: свечение вплотную к объекту, за три пикселя сходит на нет ---

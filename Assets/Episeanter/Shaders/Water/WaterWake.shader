@@ -85,6 +85,9 @@ Shader "Hidden/Episeanter/Water Wake"
 
             float4 _WakeScroll;  // сдвиг uv волн, сдвиг uv прошлого отпечатка
             float4 _WakeStep;    // шаг времени, доля источника, тексель uv, затухание
+            float4 _WakeArea;    // xz начала, размер
+            float4 _WakeFoam;    // доля пены, уходящая к соседям за шаг, скорость завихрений, пена у бортов, разрежение
+            float _WakeTime;
             float4 _WakeSpeeds;  // (c * dt / dx)^2 / dt двух слоёв, время жизни пены мелкой и крупной
 
             struct Varyings
@@ -104,6 +107,28 @@ Shader "Hidden/Episeanter/Water Wake"
             float4 Waves(float2 uv)
             {
                 return SAMPLE_TEXTURE2D_LOD(_WakeWavesPrev, sampler_LinearClamp, uv, 0);
+            }
+
+            // Завихрения воды: вращают и растаскивают пену, но нигде её не сгоняют в кучу.
+            float2 Swirl(float2 p)
+            {
+                float t = _WakeTime;
+                p += 0.35 * sin(p.yx * 1.7 + float2(t * 0.5, 2.0 - t * 0.4));
+                float2 v = float2(0.80, -0.60) * cos(dot(p, float2(0.60, 0.80)) * 2.1 + t * 0.7);
+                v += float2(0.96, 0.28) * cos(dot(p, float2(-0.28, 0.96)) * 3.1 - t * 0.9 + 1.7);
+                v += float2(0.34, -0.94) * cos(dot(p, float2(0.94, 0.34)) * 4.7 + t * 1.3 + 4.1);
+                v += float2(0.71, 0.71) * cos(dot(p, float2(-0.71, 0.71)) * 7.3 - t * 1.6 + 2.9);
+                return v * 0.5;
+            }
+
+            // Клочья, которыми пена срывается с бортов, 0..1.
+            float Clumps(float2 p)
+            {
+                float t = _WakeTime;
+                p += 0.5 * sin(p.yx * 2.3 + t * 0.8);
+                float n = sin(p.x * 3.7 + t * 2.1) * sin(p.y * 4.3 - t * 1.7)
+                        + sin(dot(p, float2(5.9, 3.1)) + t * 2.9) * 0.6;
+                return saturate(0.5 + n * 0.5);
             }
 
             float4 FootprintDelta(float2 uv)
@@ -162,23 +187,51 @@ Shader "Hidden/Episeanter/Water Wake"
                 waves = outside ? 0.0 : clamp(float4(height.x, speed.x, height.y, speed.y), -20.0, 20.0);
 
                 // --- Пена ---
-                float2 foam = SAMPLE_TEXTURE2D_LOD(_WakeFoamPrev, sampler_LinearClamp, uv, 0).xy;
-                float2 spread = 0.25 * (
-                    SAMPLE_TEXTURE2D_LOD(_WakeFoamPrev, sampler_LinearClamp, uv + float2(t, 0), 0).xy
-                  + SAMPLE_TEXTURE2D_LOD(_WakeFoamPrev, sampler_LinearClamp, uv - float2(t, 0), 0).xy
-                  + SAMPLE_TEXTURE2D_LOD(_WakeFoamPrev, sampler_LinearClamp, uv + float2(0, t), 0).xy
-                  + SAMPLE_TEXTURE2D_LOD(_WakeFoamPrev, sampler_LinearClamp, uv - float2(0, t), 0).xy);
-                foam = lerp(foam, spread, 0.06);
+                float2 world = _WakeArea.xy + input.uv * _WakeArea.z;
+                float2 foamUV = uv - Swirl(world) * (_WakeFoam.y * _WakeStep.x / _WakeArea.z);
+                float2 foam = SAMPLE_TEXTURE2D_LOD(_WakeFoamPrev, sampler_LinearClamp, foamUV, 0).xy;
+                float2 right = SAMPLE_TEXTURE2D_LOD(_WakeFoamPrev, sampler_LinearClamp, foamUV + float2(t, 0), 0).xy;
+                float2 left = SAMPLE_TEXTURE2D_LOD(_WakeFoamPrev, sampler_LinearClamp, foamUV - float2(t, 0), 0).xy;
+                float2 up = SAMPLE_TEXTURE2D_LOD(_WakeFoamPrev, sampler_LinearClamp, foamUV + float2(0, t), 0).xy;
+                float2 down = SAMPLE_TEXTURE2D_LOD(_WakeFoamPrev, sampler_LinearClamp, foamUV - float2(0, t), 0).xy;
+                float2 spread = 0.25 * (right + left + up + down);
+                // Расползаясь, пена помнит размер источника, иначе её край гас бы раньше середины.
+                float mass = foam.x + right.x + left.x + up.x + down.x;
+                float origin = (foam.x * foam.y + right.x * right.y + left.x * left.y + up.x * up.y + down.x * down.y)
+                             / max(mass, 0.0001);
+                foam = lerp(foam, spread, _WakeFoam.x);
+                foam.y = lerp(foam.y, origin, _WakeFoam.w);
                 if (outside)
                     foam = 0.0;
 
+                // Разрежённая пена тает медленнее густой: площадь растёт, плотность падает.
                 float life = lerp(_WakeSpeeds.z, _WakeSpeeds.w, saturate(foam.y));
-                foam.x = max(foam.x - _WakeStep.x / life, 0.0);
+                foam.x = max(foam.x - _WakeStep.x / life * lerp(1.0, foam.x * 2.0 + 0.04, _WakeFoam.w), 0.0);
 
                 // Пена копится под движущимся корпусом и открывается за кормой,
                 // поэтому ширина следа равна ширине корпуса, а количество зависит от скорости.
                 float source = footprint.z;
                 float size = footprint.w;
+                // У бортов вода срывается клочьями, в каждый момент в новых местах.
+                [branch]
+                if (_WakeFoam.z > 0.0)
+                {
+                    float2 side = 0.0;
+                    for (int k = 0; k < 8; k++)
+                    {
+                        float s, c;
+                        sincos(k * (TWO_PI / 8.0) + 0.3, s, c);
+                        float2 nearby = SAMPLE_TEXTURE2D_LOD(_WakeFootprint, sampler_LinearClamp,
+                            input.uv + float2(c, s) * t * 3.0, 0).zw;
+                        side = max(side, nearby);
+                    }
+                    side.x *= _WakeFoam.z * smoothstep(0.45, 0.85, Clumps(world));
+                    if (side.x > source)
+                    {
+                        source = side.x;
+                        size = side.y;
+                    }
+                }
                 // Гребни следа, вставшие слишком круто, тоже пенятся.
                 float total = height.x + height.y;
                 float steep = saturate((total - 0.4) * 3.0);
@@ -195,45 +248,5 @@ Shader "Hidden/Episeanter/Water Wake"
             ENDHLSL
         }
 
-        // 2: линии следа. Вершины уже в мировых координатах, uv.x - яркость.
-        Pass
-        {
-            Name "Trail"
-            BlendOp Max
-            Blend One One
-
-            HLSLPROGRAM
-            #pragma target 3.5
-            #pragma vertex Vert
-            #pragma fragment Frag
-
-            float4 _WakeArea; // xz начала, размер
-
-            struct Attributes
-            {
-                float3 position : POSITION;
-                float2 uv : TEXCOORD0;
-            };
-
-            struct Varyings
-            {
-                float4 positionCS : SV_POSITION;
-                float strength : TEXCOORD0;
-            };
-
-            Varyings Vert(Attributes input)
-            {
-                Varyings output;
-                output.positionCS = UVToClip((input.position.xz - _WakeArea.xy) / _WakeArea.z);
-                output.strength = input.uv.x;
-                return output;
-            }
-
-            half4 Frag(Varyings input) : SV_Target
-            {
-                return input.strength;
-            }
-            ENDHLSL
-        }
     }
 }
