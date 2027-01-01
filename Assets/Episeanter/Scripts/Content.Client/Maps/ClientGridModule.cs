@@ -29,7 +29,6 @@ namespace Episeanter.Content.Client.Maps
         {
             if (!TryGetGrid(message.GridNetworkId, out var grid)) return;
             if (grid.Data == null) return;
-            grid.Data.ImportFoundation(message.ChunkPosition, message.Foundation);
             if (!grid.Data.ImportChunk(message.ChunkPosition, message.Ids)) return;
 
             grid.Data.ReplaceChunkHealth(message.ChunkPosition, message.DamagedPositions, message.Healths);

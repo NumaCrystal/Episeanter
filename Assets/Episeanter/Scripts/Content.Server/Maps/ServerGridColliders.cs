@@ -148,7 +148,7 @@ namespace Episeanter.Content.Server.Maps
         private void RebuildChunk(Vector2Int position, Chunk chunk)
         {
             if (!data.TryGetChunkTiles(position, out Dictionary<Vector3Int, uint> tiles)
-                || (tiles.Count == 0 && data.ExportFoundation(position) == null))
+                || tiles.Count == 0)
             {
                 chunks.Remove(position);
                 DestroyUnityObject(chunk.GameObject);
@@ -156,14 +156,11 @@ namespace Episeanter.Content.Server.Maps
             }
 
             int chunkSize = data.ChunkSize;
-            // Ярус 0 здесь - основа, обычные тайлы на один выше.
-            uint[] foundation = data.ExportFoundation(position);
-            int heightLimit = data.HeightLimit + 1;
+            // Массив начинается с яруса основы, поэтому тайлы в нём на один выше.
+            int heightLimit = data.HeightLimit - GridData.FoundationLevel;
             bool[,,] occupied = new bool[chunkSize, heightLimit, chunkSize];
             foreach (Vector3Int tile in tiles.Keys)
-                occupied[tile.x, tile.y + 1, tile.z] = true;
-            for (int i = 0; foundation != null && i < foundation.Length; i++)
-                occupied[i % chunkSize, 0, i / chunkSize] = foundation[i] != 0;
+                occupied[tile.x, tile.y - GridData.FoundationLevel, tile.z] = true;
 
             if (chunk.GameObject == null)
             {
@@ -204,7 +201,7 @@ namespace Episeanter.Content.Server.Maps
                         SetCollider(
                             chunk,
                             colliderIndex++,
-                            new Vector3(x + width * 0.5f, y - 1 + height * 0.5f, z + depth * 0.5f),
+                            new Vector3(x + width * 0.5f, y + GridData.FoundationLevel + height * 0.5f, z + depth * 0.5f),
                             new Vector3(width, height, depth));
 
                         for (int coveredY = y; coveredY < y + height; coveredY++)

@@ -26,7 +26,7 @@ namespace Episeanter.Content.Server.Maps
 
         private ServerGridSystem gridSystem;
         private bool isSplitting;
-        // Волна, которая стоит на основе, или -1. Всё, что на основе, связано через неё.
+        // Волна, которая дошла до основы, или -1. Вся основа - одно целое, даже если в ней есть разрывы.
         private int grounded;
 
         private readonly HashSet<Vector3Int> dirty = new HashSet<Vector3Int>();
@@ -103,7 +103,7 @@ namespace Episeanter.Content.Server.Maps
             int waves = parent.Count;
             grounded = -1;
             for (int w = 0; w < waves; w++)
-                TouchGround(data, seeds[w], w);
+                TouchGround(seeds[w], w);
 
             if (waves < 2)
                 return;
@@ -148,7 +148,7 @@ namespace Episeanter.Content.Server.Maps
                         size[r]++;
                         pending[r]++;
                         q.Enqueue(n);
-                        TouchGround(data, n, w);
+                        TouchGround(n, w);
                     }
                 }
             }
@@ -268,9 +268,9 @@ namespace Episeanter.Content.Server.Maps
             size[b] += size[a];
         }
 
-        private void TouchGround(GridData data, Vector3Int position, int w)
+        private void TouchGround(Vector3Int position, int w)
         {
-            if (position.y != 0 || data.GetFoundationId(position.x, position.z) == 0)
+            if (position.y != GridData.FoundationLevel)
                 return;
 
             if (grounded < 0)

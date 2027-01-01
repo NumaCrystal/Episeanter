@@ -39,7 +39,6 @@ namespace Episeanter.Content.Shared.Maps.Network
     {
         public Vector2Int ChunkPosition;
         public uint[] Ids;
-        public uint[] Foundation;
         public Vector3Int[] DamagedPositions;
         public float[] Healths;
         public uint GridNetworkId;

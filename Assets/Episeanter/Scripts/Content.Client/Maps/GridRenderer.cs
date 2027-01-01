@@ -227,7 +227,7 @@ namespace Episeanter.Content.Client.Maps
         private void RebuildChunk(Vector2Int position)
         {
             if (!data.TryGetChunkTiles(position, out Dictionary<Vector3Int, uint> tiles)
-                || (tiles.Count == 0 && data.ExportFoundation(position) == null))
+                || tiles.Count == 0)
             {
                 if (views.TryGetValue(position, out ChunkView oldView))
                 {
@@ -270,7 +270,8 @@ namespace Episeanter.Content.Client.Maps
 
                 for (int face = 0; face < NeighborOffsets.Length; face++)
                 {
-                    if (face == 3)
+                    // Низ не виден, а бока основы рисует GridAbyssMesher.
+                    if (face == 3 || (face != 2 && tileEntry.Key.y == GridData.FoundationLevel))
                         continue;
 
                     if (GetSolid(tileEntry.Key + NeighborOffsets[face]) != 0)
@@ -280,8 +281,6 @@ namespace Episeanter.Content.Client.Maps
                         face == 2 ? topMaterial : sideMaterial);
                 }
             }
-
-            AddFoundationFaces(position, chunk);
 
             mesh.Clear();
             mesh.SetVertices(vertices);
@@ -308,7 +307,7 @@ namespace Episeanter.Content.Client.Maps
         private void FillSolid(Vector2Int chunkPosition, Dictionary<Vector3Int, uint> tiles)
         {
             int side = data.ChunkSize + 2;
-            int length = side * side * (data.HeightLimit + 1);
+            int length = side * side * (data.HeightLimit - GridData.FoundationLevel);
             if (solid.Length == length)
                 Array.Clear(solid, 0, length);
             else
@@ -317,21 +316,17 @@ namespace Episeanter.Content.Client.Maps
             foreach (KeyValuePair<Vector3Int, uint> tile in tiles)
                 solid[GetSolidIndex(tile.Key)] = tile.Value;
 
-            uint[] foundation = data.ExportFoundation(chunkPosition);
-            for (int i = 0; foundation != null && i < foundation.Length; i++)
-                solid[GetSolidIndex(new Vector3Int(i % data.ChunkSize, -1, i / data.ChunkSize))] = foundation[i];
-
             Vector3Int origin = data.GetGlobalPosition(chunkPosition, Vector3Int.zero);
             for (int z = -1; z <= data.ChunkSize; z++)
             {
                 bool edge = z < 0 || z == data.ChunkSize;
                 for (int x = -1; x <= data.ChunkSize; x += edge ? 1 : data.ChunkSize + 1)
                 {
-                    for (int y = -1; y < data.HeightLimit; y++)
+                    for (int y = GridData.FoundationLevel; y < data.HeightLimit; y++)
                     {
                         var local = new Vector3Int(x, y, z);
                         if (TryGetNeighborPosition(origin, local, out Vector3Int neighbor)
-                            && data.TryGetSolidId(neighbor, out uint tileId))
+                            && data.TryGetTileId(neighbor, out uint tileId))
                             solid[GetSolidIndex(local)] = tileId;
                     }
                 }
@@ -341,12 +336,12 @@ namespace Episeanter.Content.Client.Maps
         private int GetSolidIndex(Vector3Int local)
         {
             int side = data.ChunkSize + 2;
-            return ((local.y + 1) * side + local.z + 1) * side + local.x + 1;
+            return ((local.y - GridData.FoundationLevel) * side + local.z + 1) * side + local.x + 1;
         }
 
-        // Тайл или основа в координатах чанка, не дальше одного тайла за его краем.
+        // Тайл в координатах чанка, не дальше одного тайла за его краем.
         private uint GetSolid(Vector3Int local)
-            => local.y < -1 || local.y >= data.HeightLimit ? 0 : solid[GetSolidIndex(local)];
+            => local.y < GridData.FoundationLevel || local.y >= data.HeightLimit ? 0 : solid[GetSolidIndex(local)];
 
         private void AddChunkFace(ChunkView chunk, Vector3Int localPosition, int face, uint tileId, Material material)
         {
@@ -373,27 +368,6 @@ namespace Episeanter.Content.Client.Maps
                 chunk.Vertices,
                 chunk.Uv,
                 chunk.TrianglesByMaterial[materialIndex]);
-        }
-
-        // Основу видно сверху только там, где над ней выбили тайл.
-        private void AddFoundationFaces(Vector2Int chunkPosition, ChunkView chunk)
-        {
-            uint[] foundation = data.ExportFoundation(chunkPosition);
-            if (foundation == null)
-                return;
-
-            for (int i = 0; i < foundation.Length; i++)
-            {
-                if (foundation[i] == 0)
-                    continue;
-
-                var local = new Vector3Int(i % data.ChunkSize, -1, i / data.ChunkSize);
-                if (GetSolid(local + Vector3Int.up) != 0
-                    || !TileVisuals.Instance.TryGetMaterials(foundation[i], out Material topMaterial, out _))
-                    continue;
-
-                AddChunkFace(chunk, local, 2, foundation[i], topMaterial);
-            }
         }
 
         private void RebuildAbyss(Vector2Int position, ChunkView chunk)

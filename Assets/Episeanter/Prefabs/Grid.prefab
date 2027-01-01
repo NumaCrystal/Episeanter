@@ -72,6 +72,9 @@ MonoBehaviour:
   generateOnStart: 0
   generateSize: {x: 100, y: 100}
   generateTileId: 1
+  foundationOrigin: {x: 0, y: 0}
+  foundationSize: {x: 100, y: 100}
+  foundationTileId: 1
 --- !u!114 &1431950144883402824
 MonoBehaviour:
   m_ObjectHideFlags: 0
