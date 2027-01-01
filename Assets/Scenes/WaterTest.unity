@@ -625,7 +625,7 @@ MonoBehaviour:
   waveSpeed: {x: 2, y: 4.8}
   objectSize: {x: 0.5, y: 5}
   waveStrength: 1.8
-  waveDamping: 0.35
+  waveDamping: 1.1
   foamLifetime: {x: 1.2, y: 5}
   foamSpeed: {x: 0.5, y: 4}
 --- !u!114 &231861820

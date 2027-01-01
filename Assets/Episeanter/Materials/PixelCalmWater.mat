@@ -36,6 +36,11 @@ Material:
     - _DeepSpeed: 0.6
     - _DeepSwirl: 2
     - _EdgeAmount: 0.85
+    - _FlowBend: 2.5
+    - _FlowChange: 1
+    - _FlowOrder: 0.8
+    - _FlowPush: 1
+    - _FlowSpeed: 0.9
     - _GlintAmount: 0.35
     - _HeightShade: 0.12
     - _LightAmount: 1
@@ -51,14 +56,17 @@ Material:
     - _RingAmount: 0.25
     - _RingRadius: 0.65
     - _RingSpeed: 0.3
-    - _RippleAmount: 0.5
+    - _RippleAmount: 0.7
     - _RippleFps: 30
-    - _RippleSize: 2.4
+    - _RippleSize: 1.9
     - _RippleSpeed: 0.6
     - _RippleStrength: 0.55
     - _ToneSteps: 12
     - _TrailAmount: 0.9
     - _TrailTear: 0.7
+    - _WakeDistort: 0.8
+    - _WakeHeight: 0.25
+    - _WakeShade: 1
     - _WaveHeight: 0.1
     - _WaveLength: 9
     - _WaveSpeed: 0.4

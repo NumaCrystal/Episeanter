@@ -44,7 +44,12 @@ namespace SailingSandbox.Gameplay
         [Tooltip("Какой размер объекта считать мелким и крупным, в юнитах.")]
         [SerializeField] private Vector2 objectSize = new(0.5f, 5f);
         [SerializeField, Range(0f, 3f)] private float waveStrength = 1.8f;
-        [SerializeField, Range(0.1f, 5f)] private float waveDamping = 0.35f;
+        [SerializeField, Range(0.1f, 5f)] private float waveDamping = 1.1f;
+
+        [Tooltip("Скорость, с которой объект начинает гнать волну, и скорость волны в полную силу.")]
+        [SerializeField] private Vector2 waveMotion = new(0.3f, 7f);
+        [Tooltip("Доля силы волны у самых мелких объектов. У крупных она всегда полная.")]
+        [SerializeField, Range(0f, 1f)] private float smallWaveStrength = 0.3f;
 
         [Header("Foam")]
         [Tooltip("Сколько секунд живёт пена от мелких и крупных объектов.")]
@@ -216,9 +221,11 @@ namespace SailingSandbox.Gameplay
                 source.Track(deltaTime);
                 float size = Mathf.InverseLerp(objectSize.x, objectSize.y, source.Size);
                 float foam = Mathf.InverseLerp(foamSpeed.x, foamSpeed.y, source.Speed);
-                _commands.SetGlobalVector(
-                    SourceDataId,
-                    new Vector4(size, foam, source.WaveStrength, source.FoamStrength));
+                // Рябь соразмерна объекту: стоящий её не создаёт, мелкий и медленный почти не тревожит воду.
+                float wave = source.WaveStrength
+                             * Mathf.InverseLerp(waveMotion.x, waveMotion.y, source.Speed)
+                             * Mathf.Lerp(smallWaveStrength, 1f, size);
+                _commands.SetGlobalVector(SourceDataId, new Vector4(size, foam, wave, source.FoamStrength));
 
                 float waterLevel = source.GetWaterLevel(transform.position.y);
                 _commands.SetGlobalVector(HullId, new Vector4(

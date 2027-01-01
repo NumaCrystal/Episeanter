@@ -1,4 +1,4 @@
-// Тёмная спокойная вода: почти однотонная гладь и тонкие прожилки ряби во все стороны.
+// Тёмная спокойная вода: почти однотонная гладь и тонкие прожилки ряби, плывущие одним потоком.
 // Цвет считается один раз на "пиксель" мировой сетки: клетки чёткие, а переходы между ними мягкие.
 Shader "Episeanter/Pixel Calm Water"
 {
@@ -21,12 +21,20 @@ Shader "Episeanter/Pixel Calm Water"
         _ToneSteps ("Tone Steps", Range(2, 24)) = 12
 
         [Header(Ripple)]
-        _RippleAmount ("Amount", Range(0, 1)) = 0.5
+        _RippleAmount ("Amount", Range(0, 1)) = 0.7
         _RippleStrength ("Brightness", Range(0, 1)) = 0.55
-        _RippleSize ("Strand Size", Range(0.3, 6)) = 2.4
+        _RippleSize ("Strand Size", Range(0.3, 6)) = 1.9
         _RippleSpeed ("Speed", Range(0, 3)) = 0.6
         _RippleFps ("Animation Rate", Range(1, 60)) = 30
         _GlintAmount ("Glints", Range(0, 1)) = 0.35
+
+        // Направление общее с волнами: Wind Angle ниже.
+        [Header(Flow)]
+        _FlowOrder ("Order", Range(0, 1)) = 0.8
+        _FlowSpeed ("Speed", Range(0, 4)) = 0.9
+        _FlowBend ("Bend", Range(0, 6)) = 2.5
+        _FlowPush ("Push By Waves And Ripple", Range(0, 2)) = 1
+        _FlowChange ("Pattern Change Rate", Range(0, 3)) = 1
 
         [Header(Depth)]
         _ClarityDepth ("Visible Depth", Range(0.05, 10)) = 2
@@ -42,6 +50,11 @@ Shader "Episeanter/Pixel Calm Water"
         _RingAmount ("Rings", Range(0, 1)) = 0.25
         _RingRadius ("Ring Radius", Range(0.1, 2)) = 0.65
         _RingSpeed ("Ring Speed", Range(0, 2)) = 0.3
+
+        [Header(Waves From Moving Objects)]
+        _WakeHeight ("Height", Range(0, 2)) = 0.25
+        _WakeShade ("Ripple Visibility", Range(0, 3)) = 1
+        _WakeDistort ("Distortion", Range(0, 3)) = 0.8
 
         [Header(Trail Of Moving Objects)]
         _TrailColor ("Near Hull", Color) = (0.150, 0.480, 0.950, 1)
@@ -122,6 +135,8 @@ Shader "Episeanter/Pixel Calm Water"
                 float _PixelDensity;
                 float _PatchContrast, _HeightShade, _ToneSteps;
                 float _RippleAmount, _RippleStrength, _RippleSize, _RippleSpeed, _RippleFps, _GlintAmount;
+                float _WakeHeight, _WakeShade, _WakeDistort;
+                float _FlowOrder, _FlowSpeed, _FlowBend, _FlowPush, _FlowChange;
                 half4 _ReflectionTint;
                 float _ReflectionAmount, _ReflectionWobble;
                 half4 _UnderwaterTint, _EdgeColor, _TrailColor, _TrailFadeColor;
@@ -202,23 +217,58 @@ Shader "Episeanter/Pixel Calm Water"
             }
 
             // ---------- Рябь ----------
-            // Линия проходит там, где два встречных слоя шума равны. Шум одинаков по всем осям,
-            // поэтому прожилки изгибаются в любую сторону, а слои медленно их переплетают.
+            // Координаты вдоль и поперёк общего потока. Вдоль всё вытянуто и сносится в одну сторону,
+            // поперёк линии тока плавно изгибаются. При нулевом порядке это обычные координаты.
+            float FlowStretch()
+            {
+                return lerp(1.0, 3.5, _FlowOrder);
+            }
+
+            // height - высота волны в этой точке, -1..1.
+            // tilt - наклон воды от проходящих объектов, он раздвигает линии тока.
+            float2 FlowCoords(float2 p, float height, float2 tilt, float time)
+            {
+                float s, c;
+                sincos(radians(_WindAngle), s, c);
+                float2 flow = float2(dot(p, float2(c, s)), dot(p, float2(-s, c)));
+                flow += float2(dot(tilt, float2(c, s)), dot(tilt, float2(-s, c)));
+                flow.y += (Noise(p * 0.13 + time * 0.01).x - 0.5) * _FlowBend;
+
+                // Зыбь бежит быстрее потока и чуть поперёк: догоняет прожилки, гнёт их и отпускает.
+                float2 chop = flow * 0.42 - float2(time * _FlowSpeed * 0.42 + time * 0.3 * _FlowChange, time * 0.16 * _FlowChange);
+                float2 push = Noise(chop + 27.4).yz - 0.5;
+                // Гребень волны разгоняет поток и выносит вбок, впадина тянет назад.
+                flow += (push * float2(1.6, 1.3) + height * float2(0.5, 0.22)) * _FlowPush;
+
+                flow.x = (flow.x - time * _FlowSpeed) / FlowStretch();
+                return flow;
+            }
+
+            // Линия проходит там, где два слоя шума равны. Слои плывут вместе с потоком
+            // и чуть расходятся по скорости, поэтому прожилки медленно перестраиваются.
             float StrandField(float2 q, float time)
             {
-                q += (Noise(q * 0.7 + time * 0.03).zw - 0.5) * 0.5;
-                float a = Noise(q + float2(time, time * 0.6) * 0.09).x;
-                float b = Noise(q.yx * 1.1 + float2(-time * 0.8, time) * 0.08 + 7.3).y;
+                q += (Noise(q * 0.7).zw - 0.5) * 0.5;
+                float chaos = 1.0 - _FlowOrder;
+                float t = time * _FlowChange;
+                float a = Noise(q + float2(-0.07, 0.05 + 0.05 * chaos) * t).x;
+                float b = Noise(q.yx * 1.1 + float2(-0.05 - 0.05 * chaos, 0.07) * t + 7.3).y;
                 return a - b;
             }
 
             // Яркость прожилки. Деление на наклон держит толщину около пикселя, край мягкий.
-            float Strand(float2 p, float texel, float size, float time)
+            float Strand(float2 flow, float texel, float size, float time)
             {
-                float2 q = p / size;
+                float2 q = flow / size;
+                float s, c;
+                sincos(radians(_WindAngle), s, c);
                 float e = texel / size;
+                float along = e / FlowStretch();
+                // Сдвиг на пиксель мира по x и по z, выраженный в координатах потока.
+                float2 stepX = float2(c * along, -s * e);
+                float2 stepZ = float2(s * along, c * e);
                 float f = StrandField(q, time);
-                float2 slope = float2(StrandField(q + float2(e, 0), time), StrandField(q + float2(0, e), time)) - f;
+                float2 slope = float2(StrandField(q + stepX, time), StrandField(q + stepZ, time)) - f;
                 float steep = length(slope);
                 // На пологих местах шума линия сворачивается в петли, там её гасим.
                 return saturate(1.15 - abs(f) / max(steep, 0.0001)) * smoothstep(0.35, 0.9, steep / e);
@@ -236,6 +286,59 @@ Shader "Episeanter/Pixel Calm Water"
                 if (_WaterWakeRect.z <= 0.0 || any(uv <= 0.0) || any(uv >= 1.0))
                     return 0.0;
                 return SAMPLE_TEXTURE2D_LOD(_WaterWakeTrail, sampler_LinearClamp, uv, 0).x;
+            }
+
+            // ---------- Волны от объектов ----------
+            // Их тоже считает WaterWakeField: нос поднимает воду, корма оставляет яму, дальше волна бежит сама.
+            TEXTURE2D(_WaterWakeWaves);
+            TEXTURE2D(_WakeFootprint);
+
+            float2 WakeUV(float2 positionXZ)
+            {
+                return (positionXZ - _WaterWakeRect.xy) * _WaterWakeRect.z;
+            }
+
+            float WakeHeightAt(float2 uv)
+            {
+                float4 waves = SAMPLE_TEXTURE2D_LOD(_WaterWakeWaves, sampler_LinearClamp, uv, 0);
+                return waves.x + waves.z;
+            }
+
+            float HullAt(float2 uv)
+            {
+                return saturate(SAMPLE_TEXTURE2D_LOD(_WakeFootprint, sampler_LinearClamp, uv, 0).w * 10.0);
+            }
+
+            // x - острота гребня: только тонкие линии ряби, широкий подъём воды даёт почти ноль. yz - наклон.
+            float3 Wake(float2 positionXZ)
+            {
+                float2 uv = WakeUV(positionXZ);
+                if (_WaterWakeRect.z <= 0.0 || any(uv <= 0.0) || any(uv >= 1.0))
+                    return 0.0;
+                float e = _WaterWakeRect.w * _WaterWakeRect.z;
+                // Шаг в три текселя не видит мелкую лесенку от рывков физики.
+                e *= 3.0;
+                float right = WakeHeightAt(uv + float2(e, 0));
+                float left = WakeHeightAt(uv - float2(e, 0));
+                float up = WakeHeightAt(uv + float2(0, e));
+                float down = WakeHeightAt(uv - float2(0, e));
+                float2 slope = float2(right - left, up - down) / (6.0 * _WaterWakeRect.w);
+                float ridge = WakeHeightAt(uv) - (right + left + up + down) * 0.25;
+                return float3(ridge, clamp(slope, -1.0, 1.0));
+            }
+
+            // Подъём вершины. Возле корпуса гребень гасим, чтобы вода не вылезла сквозь палубу.
+            float WakeLift(float2 positionXZ)
+            {
+                float2 uv = WakeUV(positionXZ);
+                if (_WaterWakeRect.z <= 0.0 || any(uv <= 0.0) || any(uv >= 1.0))
+                    return 0.0;
+                float lift = WakeHeightAt(uv) * _WakeHeight;
+                float r = 0.4 * _WaterWakeRect.z;
+                float hull = max(HullAt(uv), max(
+                    max(HullAt(uv + float2(r, r)), HullAt(uv - float2(r, r))),
+                    max(HullAt(uv + float2(r, -r)), HullAt(uv + float2(-r, r)))));
+                return lift > 0.0 ? lift * (1.0 - hull) : lift;
             }
 
             // ---------- Свет ----------
@@ -370,7 +473,9 @@ Shader "Episeanter/Pixel Calm Water"
                 Varyings output;
                 float3 rest = TransformObjectToWorld(input.positionOS.xyz);
                 output.restWS = rest;
-                output.positionCS = TransformWorldToHClip(rest + WaveOffset(rest.xz, CurrentField(rest.xz)));
+                float3 positionWS = rest + WaveOffset(rest.xz, CurrentField(rest.xz));
+                positionWS.y += WakeLift(positionWS.xz);
+                output.positionCS = TransformWorldToHClip(positionWS);
                 return output;
             }
 
@@ -388,10 +493,26 @@ Shader "Episeanter/Pixel Calm Water"
                 float current = CurrentField(p);
                 float3 offset = WaveOffset(p, current);
                 float height = offset.y / max(_WaveHeight, 0.001);
-                float2 swell = Noise(p * 0.7 + float2(time, -time) * 0.1).xy - 0.5;
+                // Волна от корабля: дальше её наклон искажает всё, что видно на воде и сквозь неё.
+                float3 wake = Wake(p + offset.xz);
+                float2 tilt = wake.yz * _WakeDistort;
+                offset.y += WakeLift(p + offset.xz);
+                float2 flow = FlowCoords(p, height, tilt * 0.9, time);
+                float2 swell = Noise(flow * 0.7).xy - 0.5;
+                // Рваный край ступеней рельефа.
+                float ripplePhase = Noise(p * 5.1 + time * 0.2).w;
                 float shade = 0.5 + (current - 0.5) * _PatchContrast + height * _HeightShade + swell.x * 0.35;
                 shade = floor(saturate(shade) * _ToneSteps + 0.5) / _ToneSteps;
                 half3 color = lerp(_Color0.rgb, _Color1.rgb, shade);
+
+                // --- Рябь от объекта: тонкие светлые гребни, между ними едва заметная тень ---
+                // Общий тон воды не меняется: красятся только сами линии.
+                float relief = wake.x * 50.0 * _WakeShade * (0.6 + ripplePhase * 0.8);
+                relief = sign(relief) * saturate(abs(relief) - 0.3);
+                relief = floor(relief * 10.0 + 0.5) / 10.0;
+                color = relief > 0.0
+                    ? lerp(color, _RippleColor.rgb, relief * 0.28)
+                    : color * (1.0 + relief * 0.08);
 
                 // --- Глубина: дно и затопленное видны мягкими ступенями и тонут в цвете воды ---
                 float3 positionWS = float3(p.x, input.restWS.y, p.y) + offset;
@@ -405,7 +526,7 @@ Shader "Episeanter/Pixel Calm Water"
                 }
 
                 // Зыбь сдвигает картинку дна. У берега сдвиг гаснет, а то, что над водой, не берём.
-                float2 bend = swell * _Refraction * saturate(waterDepth * 2.0);
+                float2 bend = (swell * _Refraction + tilt * 0.35) * saturate(waterDepth * 2.0);
                 float2 bentUV = WorldToScreenUV(positionWS + float3(bend.x, 0, bend.y));
                 float bentDepth = positionWS.y - ScenePosition(bentUV).y;
                 if (bentDepth > 0.0)
@@ -427,7 +548,7 @@ Shader "Episeanter/Pixel Calm Water"
                 {
                     float2 sway = Noise(float2(p.x * 0.6, p.y * 3.2) + float2(time * 0.35, -time * 0.9)).xy - 0.5;
                     // Сдвиг на целые пиксели, чтобы картинка осталась пиксельной.
-                    float2 shift = round(sway * float2(1.0, 0.6) * _ReflectionWobble * density) * texel;
+                    float2 shift = round((sway * float2(1.0, 0.6) * _ReflectionWobble + clamp(tilt * 0.5, -0.35, 0.35)) * density) * texel;
                     half4 reflection = ReflectionAt(float3(p.x + shift.x, input.restWS.y, p.y + shift.y));
                     float torn = Noise(float2(p.x * 1.1, p.y * 4.5) + float2(-time * 0.3, time * 0.8) + 61.9).z;
                     float mirror = reflection.a * _ReflectionAmount * lerp(1.0, 0.45, smoothstep(0.55, 0.62, torn));
@@ -435,30 +556,34 @@ Shader "Episeanter/Pixel Calm Water"
                 }
 
                 // --- Рябь: крупные и мелкие прожилки, местами гаснут совсем ---
-                float2 drift = float2(time, -time * 0.7) * 0.05;
-                float4 gust = Noise(p * 0.45 + drift);
-                float4 tear = Noise(p * 1.7 - drift * 2.0 + 19.1);
+                // Маски идут вдоль потока со своей скоростью: прожилки входят в них, разгораются и гаснут.
+                float change = time * _FlowChange;
+                float4 gust = Noise(flow * 0.45 + float2(-0.12, 0.05) * change);
+                float4 tear = Noise(flow * 1.7 + float2(0.22, -0.09) * change + 19.1);
                 float cover = lerp(0.85, 0.25, _RippleAmount);
-                float large = Strand(p, texel, _RippleSize, time) * smoothstep(cover - 0.15, cover + 0.2, gust.z);
-                float small = Strand(p + 31.7, texel, _RippleSize * 0.55, time) * smoothstep(cover - 0.1, cover + 0.2, gust.w);
+                float large = Strand(flow, texel, _RippleSize, time) * smoothstep(cover - 0.15, cover + 0.2, gust.z);
+                float small = Strand(flow + 31.7, texel, _RippleSize * 0.55, time) * smoothstep(cover - 0.1, cover + 0.2, gust.w);
                 // Мелкий шум рвёт прожилки на обрывки и отдельные точки.
-                float crumbs = smoothstep(0.35, 0.65, Noise(p * 4.3 + drift * 3.0 + 3.7).x);
+                float crumbs = smoothstep(0.35, 0.65, Noise(flow * 4.3 + float2(-0.3, 0.2) * change + 3.7).x);
                 float strand = max(large * smoothstep(0.38, 0.62, tear.x), small * 0.7 * smoothstep(0.42, 0.66, tear.y));
-                strand *= lerp(0.25, 1.0, crumbs);
+                // На крутой волне от корабля прожилку растягивает в пятно, там её гасим.
+                strand *= 1.0 - smoothstep(0.35, 0.8, length(tilt));
+                // На гребнях рябь ярче, во впадинах прячется.
+                strand *= lerp(0.25, 1.0, crumbs) * lerp(1.0, saturate(0.9 + height * 0.5), saturate(_FlowPush));
                 // Размытые бирюзовые пятна вокруг прожилок.
-                float haze = smoothstep(0.5, 0.85, gust.z * 0.5 + tear.z * 0.5) * 0.3 * _RippleAmount;
+                float haze = smoothstep(0.5, 0.9, gust.z * 0.5 + tear.z * 0.5) * 0.18 * _RippleAmount;
                 float ripple = floor(max(strand, haze) * _RippleStrength * 20.0 + 0.5) / 20.0;
                 color = lerp(color, _RippleColor.rgb, ripple);
 
                 // --- Блики: светлые точки на самых ярких прожилках ---
-                float sparkle = Noise(p * 3.1 + float2(time, -time * 0.7) * 0.3).z;
+                float sparkle = Noise(flow * 3.1 + time * 0.2).z;
                 float glint = strand * smoothstep(0.0, 0.12, sparkle - (1.0 - _GlintAmount * 0.8));
                 color = lerp(color, _GlintColor.rgb, glint * 0.8);
 
                 // --- След: свежая линия сплошная, старая рвётся на пиксели и гаснет ---
                 // Мелкий шум сдвигает чтение на пиксель-другой, и ровный край становится рваным.
                 float2 fray = (Noise(p * 5.3 + 23.1).zw - 0.5) * 5.0 * texel * _TrailTear;
-                float trail = TrailAt(positionWS.xz + fray);
+                float trail = TrailAt(positionWS.xz + fray + tilt * 0.22);
                 [branch]
                 if (trail > 0.01)
                 {
@@ -507,12 +632,15 @@ Shader "Episeanter/Pixel Calm Water"
                         else if (ObjectOnCircle(positionWS, texel * 3.0, 12))
                             glow = 0.2;
                     }
-                    color = lerp(color, _EdgeColor.rgb, glow * _EdgeAmount);
+                    // Набежавшая волна разжигает кромку, отхлынувшая гасит.
+                    glow *= clamp(1.0 + relief * 0.35, 0.7, 1.25);
+                    color = lerp(color, _EdgeColor.rgb, saturate(glow * _EdgeAmount));
                 }
 
                 // --- Свет: вода светлеет и берёт оттенок источника, прожилки ловят его сильнее ---
                 float rough = Noise(p * 3.3 + float2(time, -time) * 0.15 + 51.7).w * 0.6 + Noise(p * 8.7 + 33.1).x * 0.4 - 0.5;
-                half3 pools = LightPools(positionWS, WorldToScreenUV(positionWS), rough) * _LightAmount;
+                float3 lightPosition = positionWS + float3(tilt.x, 0, tilt.y) * 0.8;
+                half3 pools = LightPools(lightPosition, WorldToScreenUV(positionWS), rough) * _LightAmount;
                 // Дно под водой уже освещено самой сценой, второй раз его почти не трогаем.
                 pools *= 1.0 - visible * 0.6;
                 // Свет вытесняет собственную синеву воды, иначе тёплый фонарь даёт сиреневую муть.
