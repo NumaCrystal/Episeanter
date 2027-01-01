@@ -14,6 +14,9 @@ namespace Episeanter.Content.Shared.Maps.Grids
 
         private readonly Dictionary<Vector3Int, float> healthByCell = new Dictionary<Vector3Int, float>();
 
+        // Основа: один неразрушимый слой под нижним ярусом (y = -1). По чанкам, ids[z * ChunkSize + x].
+        private readonly Dictionary<Vector2Int, uint[]> foundation = new Dictionary<Vector2Int, uint[]>();
+
         public GridData(int heightLimit, int chunkSize, uint gridNetId)
         {
             if (heightLimit < 1)
@@ -34,6 +37,71 @@ namespace Episeanter.Content.Shared.Maps.Grids
         public IEnumerable<KeyValuePair<Vector3Int, float>> DamagedTiles => healthByCell;
 
         public IEnumerable<Vector2Int> ChunkPositions => chunks.Keys;
+
+        /// <summary>Есть ли у грида основа. Тогда строить можно только над ней.</summary>
+        public bool HasFoundation => foundation.Count > 0;
+
+        /// <summary>Меняется вместе с основой.</summary>
+        public int FoundationVersion { get; private set; }
+
+        /// <summary>Тайл основы под колонкой или 0. Обычными SetTile и RemoveTile её не изменить.</summary>
+        public uint GetFoundationId(int x, int z)
+        {
+            var position = new Vector3Int(x, 0, z);
+            if (!foundation.TryGetValue(GetChunkPosition(position), out uint[] ids))
+                return 0;
+
+            Vector3Int local = GetLocalPosition(position);
+            return ids[local.z * ChunkSize + local.x];
+        }
+
+        /// <summary>То же, что TryGetTileId, но видит и основу на y = -1.</summary>
+        public bool TryGetSolidId(Vector3Int position, out uint tileId)
+        {
+            if (position.y != -1)
+                return TryGetTileId(position, out tileId);
+
+            tileId = GetFoundationId(position.x, position.z);
+            return tileId != 0;
+        }
+
+        /// <summary>Сделать основой то, что сейчас стоит на нижнем ярусе.</summary>
+        public void CaptureFoundation()
+        {
+            foundation.Clear();
+            foreach (KeyValuePair<Vector2Int, Dictionary<Vector3Int, uint>> chunk in chunks)
+            {
+                uint[] ids = null;
+                foreach (KeyValuePair<Vector3Int, uint> tile in chunk.Value)
+                {
+                    if (tile.Key.y != 0)
+                        continue;
+
+                    ids ??= new uint[ChunkSize * ChunkSize];
+                    ids[tile.Key.z * ChunkSize + tile.Key.x] = tile.Value;
+                }
+
+                if (ids != null)
+                    foundation.Add(chunk.Key, ids);
+            }
+
+            FoundationVersion++;
+        }
+
+        /// <summary>Основа чанка или null.</summary>
+        public uint[] ExportFoundation(Vector2Int chunkPosition)
+            => foundation.TryGetValue(chunkPosition, out uint[] ids) ? ids : null;
+
+        /// <summary>Вызывать до ImportChunk: событие о загрузке чанка шлёт он.</summary>
+        public void ImportFoundation(Vector2Int chunkPosition, uint[] ids)
+        {
+            if (ids != null && ids.Length == ChunkSize * ChunkSize)
+                foundation[chunkPosition] = ids;
+            else if (!foundation.Remove(chunkPosition))
+                return;
+
+            FoundationVersion++;
+        }
 
         public bool InBounds(Vector3Int position)
             => position.y >= 0 && position.y < HeightLimit;
@@ -57,6 +125,8 @@ namespace Episeanter.Content.Shared.Maps.Grids
         public bool SetTile(Vector3Int position, uint tileId)
         {
             if (tileId == 0 || !InBounds(position))
+                return false;
+            if (HasFoundation && GetFoundationId(position.x, position.z) == 0)
                 return false;
 
             Vector2Int chunkPosition = GetChunkPosition(position);
@@ -86,7 +156,8 @@ namespace Episeanter.Content.Shared.Maps.Grids
                 || !tiles.Remove(GetLocalPosition(position)))
                 return false;
 
-            if (tiles.Count == 0)
+            // Чанк с основой остаётся, даже если всё остальное в нём выбили.
+            if (tiles.Count == 0 && !foundation.ContainsKey(chunkPosition))
                 chunks.Remove(chunkPosition);
 
             healthByCell.Remove(position);
@@ -188,7 +259,7 @@ namespace Episeanter.Content.Shared.Maps.Grids
                 tiles[new Vector3Int(x, y, z)] = ids[i];
             }
 
-            if (tiles.Count == 0)
+            if (tiles.Count == 0 && !foundation.ContainsKey(chunkPosition))
                 chunks.Remove(chunkPosition);
             else
                 chunks[chunkPosition] = tiles;
@@ -233,6 +304,7 @@ namespace Episeanter.Content.Shared.Maps.Grids
                 return false;
 
             return GetTileId(cell) != 0
+                || cell.y == 0 && GetFoundationId(cell.x, cell.z) != 0
                 || GetTileId(cell + Vector3Int.forward) != 0
                 || GetTileId(cell - Vector3Int.forward) != 0
                 || GetTileId(cell + Vector3Int.right) != 0

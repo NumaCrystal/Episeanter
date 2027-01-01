@@ -55,6 +55,10 @@ namespace Episeanter.Content.Server.Maps
 
             if (generateOnStart)
                 Generate();
+
+            // Неподвижный остров навсегда запоминает свои очертания.
+            if (shore != null)
+                Data.CaptureFoundation();
         }
 
         public override void OnStopServer()
@@ -152,6 +156,7 @@ namespace Episeanter.Content.Server.Maps
                     GridNetworkId = netId,
                     ChunkPosition = chunkPosition,
                     Ids = Data.ExportChunk(chunkPosition),
+                    Foundation = Data.ExportFoundation(chunkPosition),
                     DamagedPositions = healthPositions.ToArray(),
                     Healths = healthValues.ToArray()
                 });

@@ -26,6 +26,8 @@ namespace Episeanter.Content.Server.Maps
 
         private ServerGridSystem gridSystem;
         private bool isSplitting;
+        // Волна, которая стоит на основе, или -1. Всё, что на основе, связано через неё.
+        private int grounded;
 
         private readonly HashSet<Vector3Int> dirty = new HashSet<Vector3Int>();
 
@@ -99,6 +101,10 @@ namespace Episeanter.Content.Server.Maps
             dirty.Clear();
 
             int waves = parent.Count;
+            grounded = -1;
+            for (int w = 0; w < waves; w++)
+                TouchGround(data, seeds[w], w);
+
             if (waves < 2)
                 return;
 
@@ -114,7 +120,7 @@ namespace Episeanter.Content.Server.Maps
 
             // 2. Чередующийся BFS: по одному тайлу от каждой волны за раунд.
             // Идём, пока не останется ≤1 незавершённой компоненты.
-            while (CountActiveRoots(waves) > 1)
+            while (CountActiveRoots(waves) > 1 || HasFloatingRoot(waves))
             {
                 for (int w = 0; w < waves; w++)
                 {
@@ -142,6 +148,7 @@ namespace Episeanter.Content.Server.Maps
                         size[r]++;
                         pending[r]++;
                         q.Enqueue(n);
+                        TouchGround(data, n, w);
                     }
                 }
             }
@@ -165,6 +172,8 @@ namespace Episeanter.Content.Server.Maps
                 return;
             if (keep < 0)
                 keep = biggest;
+            if (grounded >= 0)
+                keep = Find(grounded);
 
             // 4. Группируем тайлы отколовшихся кусков.
             var pieces = new Dictionary<int, List<Vector3Int>>();
@@ -257,6 +266,33 @@ namespace Episeanter.Content.Server.Maps
             parent[a] = b;
             pending[b] += pending[a];
             size[b] += size[a];
+        }
+
+        private void TouchGround(GridData data, Vector3Int position, int w)
+        {
+            if (position.y != 0 || data.GetFoundationId(position.x, position.z) == 0)
+                return;
+
+            if (grounded < 0)
+                grounded = w;
+            else
+                Union(w, grounded);
+        }
+
+        // Основа найдена, но ещё есть недообойдённый кусок, который на ней пока не стоит.
+        private bool HasFloatingRoot(int waves)
+        {
+            if (grounded < 0)
+                return false;
+
+            int ground = Find(grounded);
+            for (int w = 0; w < waves; w++)
+            {
+                if (parent[w] == w && w != ground && pending[w] > 0)
+                    return true;
+            }
+
+            return false;
         }
 
         private int CountActiveRoots(int waves)

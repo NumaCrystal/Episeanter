@@ -153,6 +153,8 @@ namespace Episeanter.Content.Shared.Water
             return start;
         }
 
-        private bool HasTile(int x, int z) => _grid.Data.TryGetTileId(new Vector3Int(x, 0, z), out _);
+        // Основа под выбитым тайлом тоже гасит волны, как и на картинке.
+        private bool HasTile(int x, int z)
+            => _grid.Data.GetFoundationId(x, z) != 0 || _grid.Data.TryGetTileId(new Vector3Int(x, 0, z), out _);
     }
 }

@@ -25,6 +25,9 @@ namespace Episeanter.Content.Shared.Maps.Util
                 return false;
             if (!TileRegistry.Instance.TryGetDefinition(tileId, out _))
                 return false;
+            // Остров не вырастет за пределы своей основы.
+            if (grid.Data.HasFoundation && grid.Data.GetFoundationId(position.x, position.z) == 0)
+                return false;
             if (grid.Data.TryGetTileId(position, out _))
                 return false;
             if (!grid.Data.TryGetTileId(new Vector3Int(position.x, position.y - 1, position.z), out _)

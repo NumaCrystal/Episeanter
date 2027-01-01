@@ -50,6 +50,8 @@ MonoBehaviour:
   m_Name: 
   m_EditorClassIdentifier: Episeanter.Content.Client::Episeanter.Content.Client.Maps.GridRenderer
   generateMeshColliders: 1
+  abyssMaterial: {fileID: 2100000, guid: bbc9eb76745349df97de2b91d8ced20e, type: 2}
+  abyssDepth: 8
 --- !u!114 &6903784659147309665
 MonoBehaviour:
   m_ObjectHideFlags: 0
