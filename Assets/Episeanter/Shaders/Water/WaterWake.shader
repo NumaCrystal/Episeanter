@@ -82,6 +82,7 @@ Shader "Hidden/Episeanter/Water Wake"
             TEXTURE2D(_WakeFoamPrev);
             TEXTURE2D(_WakeFootprint);
             TEXTURE2D(_WakeFootprintPrev);
+            TEXTURE2D(_WakeShoreRaw);
 
             float4 _WakeScroll;  // сдвиг uv волн, сдвиг uv прошлого отпечатка
             float4 _WakeStep;    // шаг времени, доля источника, тексель uv, затухание
@@ -177,6 +178,11 @@ Shader "Hidden/Episeanter/Water Wake"
                 height *= 1.0 - inside * 0.03;
                 speed *= 1.0 - inside * 0.03;
 
+                // А в статичном гриде рябь гаснет сразу, как о берег.
+                float land = SAMPLE_TEXTURE2D_LOD(_WakeShoreRaw, sampler_LinearClamp, input.uv, 0).x;
+                height *= 1.0 - land * 0.5;
+                speed *= 1.0 - land * 0.5;
+
                 // У края области волны тают, а не отражаются.
                 float2 border = min(input.uv, 1.0 - input.uv);
                 float edge = saturate(min(border.x, border.y) * 16.0);
@@ -248,5 +254,93 @@ Shader "Hidden/Episeanter/Water Wake"
             ENDHLSL
         }
 
+        // 2: отпечаток статичного грида.
+        Pass
+        {
+            Name "Shore"
+
+            HLSLPROGRAM
+            #pragma target 3.5
+            #pragma vertex Vert
+            #pragma fragment Frag
+
+            float4 _WakeArea; // xz начала, размер
+            float4 _WakeHull; // ватерлиния, низ меша, 1 - меш без дна
+
+            struct Varyings
+            {
+                float4 positionCS : SV_POSITION;
+                float depth : TEXCOORD0;
+            };
+
+            Varyings Vert(float4 positionOS : POSITION)
+            {
+                Varyings output;
+                float3 positionWS = TransformObjectToWorld(positionOS.xyz);
+                output.positionCS = UVToClip((positionWS.xz - _WakeArea.xy) / _WakeArea.z);
+                output.depth = _WakeHull.x - (_WakeHull.z > 0.5 ? _WakeHull.y : positionWS.y);
+                return output;
+            }
+
+            half4 Frag(Varyings input) : SV_Target
+            {
+                clip(input.depth);
+                return 1;
+            }
+            ENDHLSL
+        }
+
+        // 3: размытие отпечатка по одной оси. Второй проход превращает его в зону затишья.
+        Pass
+        {
+            Name "Shore Blur"
+
+            HLSLPROGRAM
+            #pragma target 3.5
+            #pragma vertex Vert
+            #pragma fragment Frag
+
+            TEXTURE2D(_WakeShoreSource);
+            TEXTURE2D(_WakeShoreRaw);
+            float4 _WakeShoreBlur; // шаг uv в один тексель, номер прохода и сигма в текселях
+
+            struct Varyings
+            {
+                float4 positionCS : SV_POSITION;
+                float2 uv : TEXCOORD0;
+            };
+
+            Varyings Vert(uint id : SV_VertexID)
+            {
+                Varyings output;
+                output.uv = float2((id << 1) & 2, id & 2);
+                output.positionCS = UVToClip(output.uv);
+                return output;
+            }
+
+            half4 Frag(Varyings input) : SV_Target
+            {
+                // Каждый замер стоит между двумя текселями и берёт оба, так что пропусков и ступенек нет.
+                float sigma = max(_WakeShoreBlur.w, 0.01);
+                int taps = min((int)ceil(sigma * 1.2), 64);
+                float sum = 0.5 * SAMPLE_TEXTURE2D_LOD(_WakeShoreSource, sampler_LinearClamp, input.uv, 0).x;
+                float total = 0.5;
+                for (int i = 1; i <= taps; i++)
+                {
+                    float x = i * 2.0 - 0.5;
+                    float weight = exp(-0.5 * x * x / (sigma * sigma));
+                    sum += weight * SAMPLE_TEXTURE2D_LOD(_WakeShoreSource, sampler_LinearClamp, input.uv + _WakeShoreBlur.xy * x, 0).x;
+                    sum += weight * SAMPLE_TEXTURE2D_LOD(_WakeShoreSource, sampler_LinearClamp, input.uv - _WakeShoreBlur.xy * x, 0).x;
+                    total += weight * 2.0;
+                }
+                float blur = sum / total;
+                if (_WakeShoreBlur.z < 0.5)
+                    return blur;
+                // На прямом берегу размытие даёт половину, на углу четверть: к самой кромке везде полный штиль.
+                float raw = SAMPLE_TEXTURE2D_LOD(_WakeShoreRaw, sampler_LinearClamp, input.uv, 0).x;
+                return max(raw, smoothstep(0.01, 0.22, blur));
+            }
+            ENDHLSL
+        }
     }
 }

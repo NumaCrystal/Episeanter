@@ -83,6 +83,10 @@ Shader "Episeanter/Pixel Calm Water"
         _WaveVariation ("Noise Variation", Range(0, 1)) = 1
         _WaveVariationScale ("Noise Patch Size (in waves)", Range(0.5, 10)) = 2.2
 
+        // Картинке нужны WaterWakeField на воде и WaterWakeSource на гриде. Физика находит статичные гриды сама.
+        _ShoreCalm ("Calm Near Static Grids", Range(0, 1)) = 1
+        _ShoreDistance ("Calm Distance", Range(0.5, 6)) = 2.5
+
         [Header(Currents)]
         _DeepScale ("Size", Range(2, 60)) = 13
         _DeepSwirl ("Swirl", Range(0, 4)) = 2
@@ -114,6 +118,7 @@ Shader "Episeanter/Pixel Calm Water"
             #pragma target 3.5
             #pragma vertex Vert
             #pragma fragment Frag
+            #pragma multi_compile_fragment _ _MAIN_LIGHT_SHADOWS _MAIN_LIGHT_SHADOWS_CASCADE
             #pragma multi_compile_fragment _ _ADDITIONAL_LIGHTS
             #pragma multi_compile_fragment _ _ADDITIONAL_LIGHT_SHADOWS
             #pragma multi_compile_fragment _ _CLUSTER_LIGHT_LOOP
@@ -135,7 +140,7 @@ Shader "Episeanter/Pixel Calm Water"
                 float _PixelDensity;
                 float _PatchContrast, _HeightShade, _ToneSteps;
                 float _RippleAmount, _RippleStrength, _RippleSize, _RippleSpeed, _RippleFps, _GlintAmount;
-                float _WakeHeight, _WakeShade, _WakeDistort;
+                float _WakeHeight, _WakeShade, _WakeDistort, _ShoreCalm, _ShoreDistance;
                 half4 _FoamColor;
                 float _FoamAmount, _FoamHoles;
                 float _FlowOrder, _FlowSpeed, _FlowBend, _FlowPush, _FlowChange;
@@ -327,6 +332,17 @@ Shader "Episeanter/Pixel Calm Water"
                 return float3(ridge, clamp(slope, -1.0, 1.0));
             }
 
+            // Какая доля волны остаётся: у статичного грида и под ним ноль, вдали единица.
+            TEXTURE2D(_WaterWakeShore);
+
+            float OpenWater(float2 positionXZ)
+            {
+                float2 uv = WakeUV(positionXZ);
+                if (_WaterWakeRect.z <= 0.0 || any(uv <= 0.0) || any(uv >= 1.0))
+                    return 1.0;
+                return 1.0 - SAMPLE_TEXTURE2D_LOD(_WaterWakeShore, sampler_LinearClamp, uv, 0).x * _ShoreCalm;
+            }
+
             // Подъём вершины. Возле корпуса гребень гасим, чтобы вода не вылезла сквозь палубу.
             float WakeLift(float2 positionXZ)
             {
@@ -473,8 +489,9 @@ Shader "Episeanter/Pixel Calm Water"
                 Varyings output;
                 float3 rest = TransformObjectToWorld(input.positionOS.xyz);
                 output.restWS = rest;
-                float3 positionWS = rest + WaveOffset(rest.xz, CurrentField(rest.xz));
-                positionWS.y += WakeLift(positionWS.xz);
+                float open = OpenWater(rest.xz);
+                float3 positionWS = rest + WaveOffset(rest.xz, CurrentField(rest.xz)) * open;
+                positionWS.y += WakeLift(positionWS.xz) * open;
                 output.positionCS = TransformWorldToHClip(positionWS);
                 return output;
             }
@@ -491,12 +508,13 @@ Shader "Episeanter/Pixel Calm Water"
 
                 // --- Тон: широкие пятна, ступени настолько мелкие, что граница почти не видна ---
                 float current = CurrentField(p);
-                float3 offset = WaveOffset(p, current);
+                float open = OpenWater(p);
+                float3 offset = WaveOffset(p, current) * open;
                 float height = offset.y / max(_WaveHeight, 0.001);
                 // Волна от корабля: дальше её наклон искажает всё, что видно на воде и сквозь неё.
                 float3 wake = Wake(p + offset.xz);
                 float2 tilt = wake.yz * _WakeDistort;
-                offset.y += WakeLift(p + offset.xz);
+                offset.y += WakeLift(p + offset.xz) * open;
                 float2 flow = FlowCoords(p, height, tilt * 0.9, time);
                 float2 swell = Noise(flow * 0.7).xy - 0.5;
                 // Рваный край ступеней рельефа.

@@ -6,6 +6,7 @@ using Episeanter.Content.Shared.Maps.Network;
 using Episeanter.Content.Shared.Maps.Util;
 using Episeanter.Content.Shared.Events;
 using Episeanter.Content.Shared.Maps.Events;
+using Episeanter.Content.Shared.Water;
 using Mirror;
 using UnityEngine;
 
@@ -37,11 +38,16 @@ namespace Episeanter.Content.Server.Maps
         private readonly Dictionary<Vector3Int, float> pendingHealth = new Dictionary<Vector3Int, float>();
         private readonly List<Vector3Int> healthPositions = new List<Vector3Int>();
         private readonly List<float> healthValues = new List<float>();
+        private WaterShore shore;
 
         public override void OnStartServer()
         {
             ServerGridModule.Instance.Add(this);
             Initialize();
+
+            // Корабль с телом сам ходит по волнам, а у неподвижного грида они стихают.
+            if (!TryGetComponent(out Rigidbody _))
+                shore = new WaterShore(this);
 
             EventBus.Subscribe<PlaceTileEvent>(OnTilePlaced);
             EventBus.Subscribe<RemoveTileEvent>(OnTileRemoved);
@@ -54,6 +60,8 @@ namespace Episeanter.Content.Server.Maps
         public override void OnStopServer()
         {
             ServerGridModule.Instance.Remove(this);
+            shore?.Dispose();
+            shore = null;
             if (Data != null)
             {
                 EventBus.Unsubscribe<RemoveTileEvent>(OnTileRemoved);
@@ -117,6 +125,7 @@ namespace Episeanter.Content.Server.Maps
 
             pendingPositions.Add(e.Position);
             pendingIds.Add(e.TileId);
+            shore?.Refresh();
         }
 
         private void OnTileRemoved(RemoveTileEvent e)
@@ -126,6 +135,7 @@ namespace Episeanter.Content.Server.Maps
 
             pendingPositions.Add(e.Position);
             pendingIds.Add(0);
+            shore?.Refresh();
             pendingHealth.Remove(e.Position);
         }
 

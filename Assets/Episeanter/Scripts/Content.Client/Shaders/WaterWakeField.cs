@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using Episeanter.Content.Shared.Water;
 using UnityEngine;
 using UnityEngine.Rendering;
 
@@ -31,6 +32,10 @@ namespace SailingSandbox.Gameplay
         private static readonly int SpeedsId = Shader.PropertyToID("_WakeSpeeds");
         private static readonly int WavesId = Shader.PropertyToID("_WaterWakeWaves");
         private static readonly int FoamId = Shader.PropertyToID("_WaterWakeFoam");
+        private static readonly int ShoreRawId = Shader.PropertyToID("_WakeShoreRaw");
+        private static readonly int ShoreSourceId = Shader.PropertyToID("_WakeShoreSource");
+        private static readonly int ShoreBlurId = Shader.PropertyToID("_WakeShoreBlur");
+        private static readonly int ShoreId = Shader.PropertyToID("_WaterWakeShore");
         private static readonly int RectId = Shader.PropertyToID("_WaterWakeRect");
 
         [SerializeField] private Shader wakeShader;
@@ -70,6 +75,8 @@ namespace SailingSandbox.Gameplay
         private readonly RenderTexture[] _foam = new RenderTexture[2];
         private readonly RenderTexture[] _footprints = new RenderTexture[2];
         private readonly RenderTargetIdentifier[] _targets = new RenderTargetIdentifier[2];
+        // 0 - отпечаток статичных гридов, 1 - размытый по горизонтали, 2 - готовая зона затишья.
+        private readonly RenderTexture[] _shore = new RenderTexture[3];
         private Material _material;
         private CommandBuffer _commands;
         private Vector2 _origin;
@@ -101,6 +108,9 @@ namespace SailingSandbox.Gameplay
                 _footprints[i] = CreateTexture("Water Wake Footprint", RenderTextureFormat.ARGBHalf, 4);
             }
 
+            for (int i = 0; i < _shore.Length; i++)
+                _shore[i] = CreateTexture("Water Wake Shore", RenderTextureFormat.R8, 1);
+
             _accumulator = 0f;
             _origin = GetOrigin();
         }
@@ -114,6 +124,9 @@ namespace SailingSandbox.Gameplay
                 Release(ref _foam[i]);
                 Release(ref _footprints[i]);
             }
+
+            for (int i = 0; i < _shore.Length; i++)
+                Release(ref _shore[i]);
 
             _commands?.Release();
             _commands = null;
@@ -143,6 +156,7 @@ namespace SailingSandbox.Gameplay
 
             _commands.Clear();
             DrawFootprints(steps * StepTime);
+            DrawShore();
 
             float texel = areaSize / resolution;
             float maxSpeed = MaxCourant * texel / StepTime;
@@ -180,6 +194,7 @@ namespace SailingSandbox.Gameplay
 
             _commands.SetGlobalTexture(WavesId, _waves[_current]);
             _commands.SetGlobalTexture(FoamId, _foam[_current]);
+            _commands.SetGlobalTexture(ShoreId, _shore[2]);
             _commands.SetGlobalVector(RectId, new Vector4(_origin.x, _origin.y, 1f / areaSize, texel));
             Graphics.ExecuteCommandBuffer(_commands);
         }
@@ -190,10 +205,7 @@ namespace SailingSandbox.Gameplay
             _commands.ClearRenderTarget(false, true, Color.clear);
             _commands.SetGlobalVector(AreaId, new Vector4(_origin.x, _origin.y, areaSize, 0f));
 
-            var area = new Bounds(
-                new Vector3(_origin.x + areaSize * 0.5f, transform.position.y, _origin.y + areaSize * 0.5f),
-                new Vector3(areaSize, 10f, areaSize));
-
+            Bounds area = GetArea();
             foreach (WaterWakeSource source in WaterWakeSource.Active)
             {
                 source.Track(deltaTime);
@@ -205,22 +217,62 @@ namespace SailingSandbox.Gameplay
                              * Mathf.Lerp(smallWaveStrength, 1f, size);
                 _commands.SetGlobalVector(SourceDataId, new Vector4(size, foam, wave, source.FoamStrength));
 
-                float waterLevel = source.GetWaterLevel(transform.position.y);
-                _commands.SetGlobalVector(HullId, new Vector4(
-                    waterLevel, source.OpenBottom ? source.GetBottom() : 0f, source.OpenBottom ? 1f : 0f, 0f));
-
-                foreach (Renderer target in source.Renderers)
-                {
-                    if (target == null || !target.enabled || !target.gameObject.activeInHierarchy)
-                        continue;
-                    if (!area.Intersects(target.bounds))
-                        continue;
-
-                    int subMeshes = target.sharedMaterials.Length;
-                    for (int i = 0; i < subMeshes; i++)
-                        _commands.DrawRenderer(target, _material, i, 0);
-                }
+                DrawSource(source, area, 0);
             }
+        }
+
+        // Где стоят статичные гриды и вода рядом с ними, в которой волны должны стихнуть.
+        private void DrawShore()
+        {
+            _commands.SetRenderTarget(_shore[0]);
+            _commands.ClearRenderTarget(false, true, Color.clear);
+
+            Bounds area = GetArea();
+            foreach (WaterWakeSource source in WaterWakeSource.Active)
+            {
+                if (source.IsShore)
+                    DrawSource(source, area, 2);
+            }
+
+            // Размытие в два прохода. Половина расстояния - это одна сигма. То же самое считает WaterShore для физики.
+            WaterWaves water = WaterWaves.Active;
+            float shoreDistance = water != null ? water.ShoreDistance : 0f;
+            float step = 1f / _shore[0].width;
+            float sigma = shoreDistance * 0.5f / areaSize * _shore[0].width;
+            _commands.SetGlobalTexture(ShoreRawId, _shore[0]);
+            for (int i = 0; i < 2; i++)
+            {
+                _commands.SetGlobalTexture(ShoreSourceId, _shore[i]);
+                _commands.SetGlobalVector(ShoreBlurId, new Vector4(i == 0 ? step : 0f, i == 0 ? 0f : step, i, sigma));
+                _commands.SetRenderTarget(_shore[i + 1]);
+                _commands.DrawProcedural(Matrix4x4.identity, _material, 3, MeshTopology.Triangles, 3);
+            }
+        }
+
+        private void DrawSource(WaterWakeSource source, Bounds area, int pass)
+        {
+            float waterLevel = source.GetWaterLevel(transform.position.y);
+            _commands.SetGlobalVector(HullId, new Vector4(
+                waterLevel, source.OpenBottom ? source.GetBottom() : 0f, source.OpenBottom ? 1f : 0f, 0f));
+
+            foreach (Renderer target in source.Renderers)
+            {
+                if (target == null || !target.enabled || !target.gameObject.activeInHierarchy)
+                    continue;
+                if (!area.Intersects(target.bounds))
+                    continue;
+
+                int subMeshes = target.sharedMaterials.Length;
+                for (int i = 0; i < subMeshes; i++)
+                    _commands.DrawRenderer(target, _material, i, pass);
+            }
+        }
+
+        private Bounds GetArea()
+        {
+            return new Bounds(
+                new Vector3(_origin.x + areaSize * 0.5f, transform.position.y, _origin.y + areaSize * 0.5f),
+                new Vector3(areaSize, 10f, areaSize));
         }
 
         private Vector2 GetOrigin()

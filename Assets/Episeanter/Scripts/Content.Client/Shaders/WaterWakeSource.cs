@@ -35,6 +35,9 @@ namespace SailingSandbox.Gameplay
         internal float FoamStrength => foamStrength;
         internal bool OpenBottom => openBottom;
 
+        /// <summary>Статичный грид: стоит на месте, волны на него не заходят.</summary>
+        internal bool IsShore => openBottom && !floating;
+
         internal float GetWaterLevel(float calmLevel)
             => floating ? transform.position.y + waterline : calmLevel;
 

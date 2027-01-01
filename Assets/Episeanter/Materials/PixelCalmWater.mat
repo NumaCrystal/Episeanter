@@ -63,6 +63,8 @@ Material:
     - _RippleSize: 1.9
     - _RippleSpeed: 0.6
     - _RippleStrength: 0.55
+    - _ShoreCalm: 1
+    - _ShoreDistance: 2.5
     - _ToneSteps: 12
     - _WakeDistort: 0.8
     - _WakeHeight: 0.25

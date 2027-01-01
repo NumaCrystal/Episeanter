@@ -31,6 +31,8 @@ namespace Episeanter.Content.Shared.Water
         private static readonly int CurrentScaleId = Shader.PropertyToID("_DeepScale");
         private static readonly int SwirlId = Shader.PropertyToID("_DeepSwirl");
         private static readonly int CurrentSpeedId = Shader.PropertyToID("_DeepSpeed");
+        private static readonly int ShoreCalmId = Shader.PropertyToID("_ShoreCalm");
+        private static readonly int ShoreDistanceId = Shader.PropertyToID("_ShoreDistance");
 
         [Tooltip("Тот же материал, что и на поверхности воды.")]
         [SerializeField] private Material material;
@@ -49,6 +51,9 @@ namespace Episeanter.Content.Shared.Water
 
         /// <summary>Уровень спокойной воды.</summary>
         public float Level => transform.position.y;
+
+        /// <summary>За сколько юнитов до статичного грида волны начинают стихать.</summary>
+        public float ShoreDistance => settings.ShoreDistance;
 
         /// <summary>Время волн. В сети общее, без сети локальное.</summary>
         public static double Clock =>
@@ -109,8 +114,17 @@ namespace Episeanter.Content.Shared.Water
             return offset.y;
         }
 
-        /// <summary>Смещение точки покоя волной. Прямая копия функции из шейдера.</summary>
+        /// <summary>Смещение точки покоя волной, с затишьем у статичных гридов.</summary>
         public Vector3 Evaluate(Vector2 p, float time)
+        {
+            float open = 1f;
+            if (settings.ShoreCalm > 0f)
+                open -= WaterShore.GetCalm(p, Level, settings.ShoreDistance) * settings.ShoreCalm;
+            return open > 0f ? EvaluateOpen(p, time) * open : Vector3.zero;
+        }
+
+        // Прямая копия WaveOffset из шейдера.
+        private Vector3 EvaluateOpen(Vector2 p, float time)
         {
             float ka = 2f * Mathf.PI * settings.Height / (settings.Length * LengthSum);
             Vector2 np = p / (settings.Length * settings.VariationScale);
@@ -209,7 +223,10 @@ namespace Episeanter.Content.Shared.Water
                     VariationScale = Mathf.Max(0.01f, material.GetFloat(VariationScaleId)),
                     CurrentScale = Mathf.Max(0.01f, material.GetFloat(CurrentScaleId)),
                     Swirl = material.GetFloat(SwirlId),
-                    CurrentSpeed = material.GetFloat(CurrentSpeedId)
+                    CurrentSpeed = material.GetFloat(CurrentSpeedId),
+                    // У старого океана затишья нет.
+                    ShoreCalm = material.HasFloat(ShoreCalmId) ? material.GetFloat(ShoreCalmId) : 0f,
+                    ShoreDistance = material.HasFloat(ShoreDistanceId) ? material.GetFloat(ShoreDistanceId) : 0f
                 };
             }
             else if (settings.Length <= 0f)
@@ -252,6 +269,8 @@ namespace Episeanter.Content.Shared.Water
             public float CurrentScale;
             public float Swirl;
             public float CurrentSpeed;
+            public float ShoreCalm;
+            public float ShoreDistance;
         }
     }
 }
