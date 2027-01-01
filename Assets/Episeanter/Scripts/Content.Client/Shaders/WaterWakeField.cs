@@ -77,6 +77,7 @@ namespace SailingSandbox.Gameplay
         private readonly RenderTargetIdentifier[] _targets = new RenderTargetIdentifier[2];
         // 0 - отпечаток статичных гридов, 1 - размытый по горизонтали, 2 - готовая зона затишья.
         private readonly RenderTexture[] _shore = new RenderTexture[3];
+        private WaterFarShore _farShore;
         private Material _material;
         private CommandBuffer _commands;
         private Vector2 _origin;
@@ -110,6 +111,7 @@ namespace SailingSandbox.Gameplay
 
             for (int i = 0; i < _shore.Length; i++)
                 _shore[i] = CreateTexture("Water Wake Shore", RenderTextureFormat.R8, 1);
+            _farShore = new WaterFarShore(_material, GetComponent<Renderer>());
 
             _accumulator = 0f;
             _origin = GetOrigin();
@@ -127,6 +129,8 @@ namespace SailingSandbox.Gameplay
 
             for (int i = 0; i < _shore.Length; i++)
                 Release(ref _shore[i]);
+            _farShore?.Dispose();
+            _farShore = null;
 
             _commands?.Release();
             _commands = null;
@@ -157,6 +161,9 @@ namespace SailingSandbox.Gameplay
             _commands.Clear();
             DrawFootprints(steps * StepTime);
             DrawShore();
+            if (WaterWakeSource.ConsumeShoreDirty())
+                _farShore.MarkDirty();
+            _farShore.Draw(_commands, _origin + Vector2.one * (areaSize * 0.5f), areaSize, transform.position.y);
 
             float texel = areaSize / resolution;
             float maxSpeed = MaxCourant * texel / StepTime;

@@ -31,6 +31,10 @@ Material:
     m_Floats:
     - _Clarity: 0.7
     - _ClarityDepth: 2
+    - _ClearAmount: 1
+    - _ClearDepth: 5
+    - _ClearDistance: 0.8
+    - _Clearness: 0.85
     - _ContactDepth: 0.02
     - _DeepScale: 13
     - _DeepSpeed: 0.6
@@ -49,6 +53,7 @@ Material:
     - _LightReach: 0.6
     - _LightRoughness: 0.5
     - _LightSteps: 5
+    - _LightWaterContrast: 1
     - _ObjectMaxHeight: 1.25
     - _PatchContrast: 0.6
     - _PixelDensity: 16
@@ -66,8 +71,18 @@ Material:
     - _ShadowAmount: 0.8
     - _ShadowLength: 0.45
     - _ShadowWobble: 0.4
+    - _ShallowAmount: 0.8
+    - _ShallowDistance: 2.5
     - _ShoreCalm: 1
+    - _ShoreColorAmount: 0.85
+    - _ShoreColorDistance: 60
+    - _ShoreColorFalloff: 4
+    - _ShoreColorNoise: 0.5
+    - _ShoreColorSteps: 24
     - _ShoreDistance: 2.5
+    - _ShoreEdgeAmount: 0.95
+    - _ShoreFoamAmount: 0.85
+    - _ShoreRounding: 1
     - _ToneSteps: 12
     - _WakeDistort: 0.8
     - _WakeHeight: 0.25
@@ -80,6 +95,7 @@ Material:
     - _WaveVariationScale: 2.2
     - _WindAngle: 60
     m_Colors:
+    - _ClearColor: {r: 0.3, g: 0.8, b: 0.96, a: 1}
     - _Color0: {r: 0.055, g: 0.145, b: 0.345, a: 1}
     - _Color1: {r: 0.09, g: 0.23, b: 0.49, a: 1}
     - _EdgeColor: {r: 0.18, g: 0.53, b: 0.9, a: 1}
@@ -88,6 +104,13 @@ Material:
     - _RippleColor: {r: 0.18, g: 0.52, b: 0.66, a: 1}
     - _ReflectionTint: {r: 0.3, g: 0.44, b: 0.66, a: 1}
     - _ShadowTint: {r: 0.35, g: 0.43, b: 0.62, a: 1}
+    - _ShallowColor: {r: 0.24, g: 0.68, b: 0.82, a: 1}
+    - _ShoreColorMiddle: {r: 0.095, g: 0.32, b: 0.55, a: 1}
+    - _ShoreColorNear: {r: 0.16, g: 0.5, b: 0.62, a: 1}
+    - _ShoreEdgeColor: {r: 0.93, g: 0.98, b: 1, a: 1}
+    - _ShoreFoamColor: {r: 0.86, g: 0.93, b: 0.97, a: 1}
+    - _ShoreGlintColor: {r: 0.95, g: 0.99, b: 1, a: 1}
+    - _ShoreRippleColor: {r: 0.8, g: 0.92, b: 0.97, a: 1}
     - _UnderwaterTint: {r: 0.28, g: 0.66, b: 0.9, a: 1}
   m_BuildTextureStacks: []
   m_AllowLocking: 1

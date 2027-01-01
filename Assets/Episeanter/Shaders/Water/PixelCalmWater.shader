@@ -20,6 +20,43 @@ Shader "Episeanter/Pixel Calm Water"
         _HeightShade ("Wave Height Influence", Range(0, 1)) = 0.12
         _ToneSteps ("Tone Steps", Range(2, 24)) = 12
 
+        // Корабли цвет не меняют, только неподвижные гриды с WaterWakeSource.
+        [Header(Color Near Static Grids)]
+        _ShoreColorNear ("Near", Color) = (0.160, 0.500, 0.620, 1)
+        _ShoreColorMiddle ("Middle", Color) = (0.095, 0.320, 0.550, 1)
+        _ShoreColorAmount ("Amount", Range(0, 1)) = 0.85
+        _ShoreColorDistance ("Distance (tiles)", Range(1, 300)) = 60
+        // 1 - цвет меняется ровно, больше - основная перемена у берега, а дальше долгий слабый хвост.
+        _ShoreColorFalloff ("Falloff", Range(1, 8)) = 4
+        _ShoreColorSteps ("Steps", Range(2, 48)) = 24
+        // Общее для всех полос у берега. 0 - полосы точно повторяют углы тайлов.
+        _ShoreRounding ("Rounding (tiles)", Range(0, 3)) = 1
+        _ShoreColorNoise ("Edge Roughness", Range(0, 1)) = 0.5
+
+        // Свои цвета для светлой воды у берега: обычные голубые на ней не видны. Переход к ним плавный.
+        [Header(Ripple Foam And Edge Near Static Grids)]
+        _ShoreRippleColor ("Ripple", Color) = (0.800, 0.920, 0.970, 1)
+        _ShoreGlintColor ("Glint", Color) = (0.950, 0.990, 1.000, 1)
+        _ShoreFoamColor ("Foam", Color) = (0.860, 0.930, 0.970, 1)
+        _ShoreFoamAmount ("Foam Brightness", Range(0, 1)) = 0.85
+        _ShoreEdgeColor ("Edge", Color) = (0.930, 0.980, 1.000, 1)
+        _ShoreEdgeAmount ("Edge Brightness", Range(0, 1)) = 0.95
+        _LightWaterContrast ("Amount", Range(0, 1)) = 1
+
+        // Полоса у самого берега, между лазурью и цветом отмели. Идёт от любого тайла, и торчащего, и затопленного.
+        [Header(Shallow Band)]
+        _ShallowColor ("Color", Color) = (0.240, 0.680, 0.820, 1)
+        _ShallowAmount ("Amount", Range(0, 1)) = 0.8
+        _ShallowDistance ("Distance (tiles)", Range(0.25, 20)) = 2.5
+
+        // Пляж: под водой лежит тайл статичного грида. Если тайл торчит из воды, этого эффекта нет.
+        [Header(Clear Water Over Sunken Tiles)]
+        _ClearColor ("Color", Color) = (0.300, 0.800, 0.960, 1)
+        _ClearAmount ("Amount", Range(0, 1)) = 1
+        _Clearness ("Transparency", Range(0, 1)) = 0.85
+        _ClearDistance ("Distance (tiles)", Range(0, 10)) = 0.8
+        _ClearDepth ("Max Tile Depth", Range(0.5, 20)) = 5
+
         [Header(Ripple)]
         _RippleAmount ("Amount", Range(0, 1)) = 0.7
         _RippleStrength ("Brightness", Range(0, 1)) = 0.55
@@ -145,9 +182,16 @@ Shader "Episeanter/Pixel Calm Water"
 
             CBUFFER_START(UnityPerMaterial)
                 half4 _Color0, _Color1, _RippleColor, _GlintColor;
+                half4 _ShoreColorNear, _ShoreColorMiddle;
+                float _ShoreColorAmount, _ShoreColorDistance, _ShoreColorFalloff, _ShoreColorSteps, _ShoreColorNoise, _ShoreRounding;
+                half4 _ShallowColor, _ClearColor, _ShoreRippleColor, _ShoreGlintColor, _ShoreFoamColor;
+                half4 _ShoreEdgeColor;
+                float _ShoreFoamAmount, _ShoreEdgeAmount;
+                float _ShallowAmount, _ShallowDistance;
+                float _ClearAmount, _Clearness, _ClearDistance, _ClearDepth;
                 float _PixelDensity;
                 float _PatchContrast, _HeightShade, _ToneSteps;
-                float _RippleAmount, _RippleStrength, _RippleSize, _RippleSpeed, _RippleFps, _GlintAmount;
+                float _RippleAmount, _RippleStrength, _RippleSize, _RippleSpeed, _RippleFps, _GlintAmount, _LightWaterContrast;
                 float _WakeHeight, _WakeShade, _WakeDistort, _ShoreCalm, _ShoreDistance;
                 half4 _FoamColor;
                 float _FoamAmount, _FoamHoles;
@@ -351,6 +395,46 @@ Shader "Episeanter/Pixel Calm Water"
                 if (_WaterWakeRect.z <= 0.0 || any(uv <= 0.0) || any(uv >= 1.0))
                     return 1.0;
                 return 1.0 - SAMPLE_TEXTURE2D_LOD(_WaterWakeShore, sampler_LinearClamp, uv, 0).x * _ShoreCalm;
+            }
+
+            // Карты от WaterFarShore. x - юнитов до статичного грида, y (только в ближней) - прозрачность из-за затопленных тайлов.
+            TEXTURE2D(_WaterFarShore);
+            TEXTURE2D(_WaterNearShore);
+            float4 _WaterFarRect, _WaterNearRect; // xz начала, 1 / размер, 1 - карта есть
+
+            float2 FarMap(TEXTURE2D_PARAM(map, mapSampler), float4 rect, float2 positionXZ)
+            {
+                float2 uv = (positionXZ - rect.xy) * rect.z;
+                if (rect.w < 0.5 || any(uv <= 0.0) || any(uv >= 1.0))
+                    return float2(1000.0, 0.0);
+                return SAMPLE_TEXTURE2D_LOD(map, mapSampler, uv, 0).xy;
+            }
+
+            // x - близость статичного грида, y - прозрачность воды, z - полоса у берега. Все 0..1, ступенями.
+            float3 FarShore(float2 positionXZ, float time)
+            {
+                float away = FarMap(TEXTURE2D_ARGS(_WaterFarShore, sampler_LinearClamp), _WaterFarRect, positionXZ).x;
+                float2 close = FarMap(TEXTURE2D_ARGS(_WaterNearShore, sampler_LinearClamp), _WaterNearRect, positionXZ);
+                float clearness = close.y;
+
+                // Крупный шум изгибает границы цветов, мелкий рвёт их по пикселям. Чем шире полоса, тем плавнее изгибы.
+                float wide = sqrt(4.5 / max(_ShoreColorDistance, 4.5));
+                float bend = Noise(positionXZ * 0.37 * wide + time * 0.03 + 91.3).x - 0.5;
+                float grain = Noise(positionXZ * 2.9 + 17.9).y - 0.5;
+                float nearness = saturate(1.0 - away / _ShoreColorDistance);
+                nearness += (bend * 0.7 + grain * 0.18) * wide * _ShoreColorNoise * smoothstep(0.0, 0.2, nearness);
+                nearness = pow(saturate(nearness), _ShoreColorFalloff);
+                nearness = floor(nearness * _ShoreColorSteps + 0.5) / _ShoreColorSteps;
+
+                clearness += (bend * 0.3 + grain * 0.12) * _ShoreColorNoise * smoothstep(0.0, 0.15, clearness) * (1.0 - clearness);
+                clearness = floor(saturate(clearness) * 24.0 + 0.5) / 24.0;
+
+                // Скругление чуть отодвигает берег, возвращаем его на место.
+                float band = saturate(1.0 - max(close.x - 0.4 * _ShoreRounding, 0.0) / _ShallowDistance);
+                band += (Noise(positionXZ * 0.22 + time * 0.03 + 47.1).y - 0.5 + grain * 0.2) * 0.6 * _ShoreColorNoise * smoothstep(0.0, 0.3, band);
+                band = smoothstep(0.0, 0.9, band);
+                band = floor(band * 24.0 + 0.5) / 24.0;
+                return float3(nearness * _ShoreColorAmount, clearness * _ClearAmount, band * _ShallowAmount);
             }
 
             // Подъём вершины. Возле корпуса гребень гасим, чтобы вода не вылезла сквозь палубу.
@@ -579,13 +663,31 @@ Shader "Episeanter/Pixel Calm Water"
                 shade = floor(saturate(shade) * _ToneSteps + 0.5) / _ToneSteps;
                 half3 color = lerp(_Color0.rgb, _Color1.rgb, shade);
 
+                // --- Отмель: чем ближе статичный грид, тем светлее вода, а над затопленными тайлами она как на пляже ---
+                // Это множитель, а не заливка: пятна, волны и рябь остаются, меняется только оттенок.
+                // Цвета в материале - то, каким станет средний тон воды.
+                float3 shore = FarShore(p, time);
+                half3 average = max((_Color0.rgb + _Color1.rgb) * 0.5, 0.001);
+                half3 target = lerp(average, lerp(_ShoreColorMiddle.rgb, _ShoreColorNear.rgb, shore.x), saturate(shore.x * 2.0));
+                target = lerp(target, _ShallowColor.rgb, shore.z);
+                target = lerp(target, _ClearColor.rgb, shore.y * 0.85);
+                half3 gain = target / average;
+                // В полосе у берега пятна бледнее, иначе тёмное пятно рвёт её на куски.
+                color = lerp(color * gain, target, max(shore.y, shore.z) * 0.6);
+                // На светлой воде у ряби, бликов, пены и кромки свои цвета. Чем светлее вода, тем ближе к ним.
+                float light = saturate((Luminance(target) / Luminance(average) - 1.0) * 0.5) * _LightWaterContrast;
+                half3 rippleColor = lerp(_RippleColor.rgb, _ShoreRippleColor.rgb, light);
+                half3 glintColor = lerp(_GlintColor.rgb, _ShoreGlintColor.rgb, light);
+                half3 foamColor = lerp(_FoamColor.rgb, _ShoreFoamColor.rgb, light);
+                half3 edgeColor = lerp(_EdgeColor.rgb, _ShoreEdgeColor.rgb, light);
+
                 // --- Рябь от объекта: тонкие светлые гребни, между ними едва заметная тень ---
                 // Общий тон воды не меняется: красятся только сами линии.
                 float relief = wake.x * 50.0 * _WakeShade * (0.6 + ripplePhase * 0.8);
                 relief = sign(relief) * saturate(abs(relief) - 0.3);
                 relief = floor(relief * 10.0 + 0.5) / 10.0;
                 color = relief > 0.0
-                    ? lerp(color, _RippleColor.rgb, relief * 0.28)
+                    ? lerp(color, rippleColor, relief * lerp(0.28, 0.42, light))
                     : color * (1.0 + relief * 0.08);
 
                 // --- Глубина: дно и затопленное видны мягкими ступенями и тонут в цвете воды ---
@@ -614,7 +716,10 @@ Shader "Episeanter/Pixel Calm Water"
                 visible *= step(waterDepth, _ClarityDepth);
                 visible = ceil(visible * DEPTH_STEPS - 0.5) / DEPTH_STEPS * _Clarity;
                 half3 under = SAMPLE_TEXTURE2D_X_LOD(_CameraOpaqueTexture, sampler_LinearClamp, uv, 0).rgb;
-                color = lerp(color, under * _UnderwaterTint.rgb, visible);
+                // Над затопленным тайлом вода почти прозрачная и не так красит дно.
+                visible = lerp(visible, max(visible, saturate(1.5 - waterDepth / _ClearDepth) * _Clearness), shore.y);
+                half3 tint = lerp(_UnderwaterTint.rgb, lerp(half3(1, 1, 1), _ClearColor.rgb, 0.35), shore.y);
+                color = lerp(color, under * tint, visible);
 
                 // --- Отражение: строки пикселей ездят вбок вразнобой, местами рвутся ---
                 [branch]
@@ -647,12 +752,12 @@ Shader "Episeanter/Pixel Calm Water"
                 // Размытые бирюзовые пятна вокруг прожилок.
                 float haze = smoothstep(0.5, 0.9, gust.z * 0.5 + tear.z * 0.5) * 0.18 * _RippleAmount;
                 float ripple = floor(max(strand, haze) * _RippleStrength * 20.0 + 0.5) / 20.0;
-                color = lerp(color, _RippleColor.rgb, ripple);
+                color = lerp(color, rippleColor, ripple * lerp(1.0, 1.3, light));
 
                 // --- Блики: светлые точки на самых ярких прожилках ---
                 float sparkle = Noise(flow * 3.1 + time * 0.2).z;
                 float glint = strand * smoothstep(0.0, 0.12, sparkle - (1.0 - _GlintAmount * 0.8));
-                color = lerp(color, _GlintColor.rgb, glint * 0.8);
+                color = lerp(color, glintColor, glint * 0.8);
 
                 // --- Пена: свежая плотная, дальше расползается, редеет и остаётся кружевом и пузырьками ---
                 float foam = FoamAt(positionWS.xz + tilt * 0.22);
@@ -672,7 +777,7 @@ Shader "Episeanter/Pixel Calm Water"
                     float body = smoothstep(0.0, 0.5, thin * 1.15 - holes) * lerp(0.12, 1.0, foam);
                     body = max(body, foam * (0.08 + bubbles * 0.3));
                     body = floor(body * 24.0 + 0.5) / 24.0;
-                    color = lerp(color, _FoamColor.rgb, body * _FoamAmount);
+                    color = lerp(color, foamColor, body * lerp(_FoamAmount, _ShoreFoamAmount, light));
                 }
 
                 // --- Кромка: свечение вплотную к объекту, за три пикселя сходит на нет ---
@@ -697,7 +802,7 @@ Shader "Episeanter/Pixel Calm Water"
                         if (gap > lerp(0.3, 0.75, phase))
                         {
                             if (Ring(positionWS, radius, texel))
-                                color = lerp(color, _EdgeColor.rgb, _RingAmount * (1.0 - phase));
+                                color = lerp(color, edgeColor, _RingAmount * (1.0 - phase));
                         }
                     }
 
@@ -716,7 +821,7 @@ Shader "Episeanter/Pixel Calm Water"
                     }
                     // Набежавшая волна разжигает кромку, отхлынувшая гасит.
                     glow *= clamp(1.0 + relief * 0.35, 0.7, 1.25);
-                    color = lerp(color, _EdgeColor.rgb, saturate(glow * _EdgeAmount));
+                    color = lerp(color, edgeColor, saturate(glow * lerp(_EdgeAmount, _ShoreEdgeAmount, light)));
                 }
 
                 // --- Тени: ложатся поверх пены и кромки, рябь сдвигает их целыми пикселями ---

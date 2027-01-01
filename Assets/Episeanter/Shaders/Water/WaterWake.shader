@@ -342,5 +342,231 @@ Shader "Hidden/Episeanter/Water Wake"
             }
             ENDHLSL
         }
+
+        // 4: статичные гриды для дальней карты. r - грид есть, g - он под водой (чем глубже, тем слабее), b - торчит из воды.
+        Pass
+        {
+            Name "Far Tiles"
+            BlendOp Max
+            Blend One One
+
+            HLSLPROGRAM
+            #pragma target 3.5
+            #pragma vertex Vert
+            #pragma fragment Frag
+
+            float4 _WakeArea;     // xz начала, размер
+            float4 _WakeHull;     // ватерлиния, низ меша
+            float4 _WaterFarData; // размер текселя, дальность прозрачной воды, глубина, до которой она бывает, дальность карты
+
+            struct Varyings
+            {
+                float4 positionCS : SV_POSITION;
+                float depth : TEXCOORD0;
+            };
+
+            Varyings Vert(float4 positionOS : POSITION)
+            {
+                Varyings output;
+                float3 positionWS = TransformObjectToWorld(positionOS.xyz);
+                output.positionCS = UVToClip((positionWS.xz - _WakeArea.xy) / _WakeArea.z);
+                output.depth = _WakeHull.x - positionWS.y;
+                return output;
+            }
+
+            half4 Frag(Varyings input) : SV_Target
+            {
+                // Грид целиком над водой её не касается.
+                clip(_WakeHull.x - _WakeHull.y);
+                bool sunken = input.depth > 0.01;
+                return half4(1, sunken ? saturate(1.0 - input.depth / _WaterFarData.z) : 0.0, sunken ? 0.0 : 1.0, 0);
+            }
+            ENDHLSL
+        }
+
+        // 5: начало поиска ближайших тайлов. Каждая клетка с тайлом указывает на себя: xy - любой тайл, zw - затопленный.
+        Pass
+        {
+            Name "Far Seed"
+
+            HLSLPROGRAM
+            #pragma target 3.5
+            #pragma vertex Vert
+            #pragma fragment Frag
+
+            TEXTURE2D(_WaterFarTiles);
+
+            struct Varyings
+            {
+                float4 positionCS : SV_POSITION;
+                float2 uv : TEXCOORD0;
+            };
+
+            Varyings Vert(uint id : SV_VertexID)
+            {
+                Varyings output;
+                output.uv = float2((id << 1) & 2, id & 2);
+                output.positionCS = UVToClip(output.uv);
+                return output;
+            }
+
+            float4 Frag(Varyings input) : SV_Target
+            {
+                float2 cell = floor(input.positionCS.xy);
+                half4 tile = LOAD_TEXTURE2D(_WaterFarTiles, cell);
+                return float4(tile.r > 0.5 ? cell : -1.0, tile.g > 0.0 && tile.b < 0.5 ? cell : -1.0);
+            }
+            ENDHLSL
+        }
+
+        // 6: шаг поиска. Клетка спрашивает восемь соседей, чей тайл ближе. Шаг с каждым разом вдвое короче.
+        Pass
+        {
+            Name "Far Jump"
+
+            HLSLPROGRAM
+            #pragma target 3.5
+            #pragma vertex Vert
+            #pragma fragment Frag
+
+            TEXTURE2D(_WaterFarSeeds);
+            float4 _WaterFarJump; // шаг и размер карты в текселях
+
+            struct Varyings
+            {
+                float4 positionCS : SV_POSITION;
+                float2 uv : TEXCOORD0;
+            };
+
+            Varyings Vert(uint id : SV_VertexID)
+            {
+                Varyings output;
+                output.uv = float2((id << 1) & 2, id & 2);
+                output.positionCS = UVToClip(output.uv);
+                return output;
+            }
+
+            float4 Frag(Varyings input) : SV_Target
+            {
+                float2 cell = floor(input.positionCS.xy);
+                float4 best = -1.0;
+                float2 nearest = 1e9;
+                for (int y = -1; y <= 1; y++)
+                {
+                    for (int x = -1; x <= 1; x++)
+                    {
+                        float2 from = cell + float2(x, y) * _WaterFarJump.x;
+                        if (any(from < 0.0) || any(from >= _WaterFarJump.y))
+                            continue;
+                        float4 seeds = LOAD_TEXTURE2D(_WaterFarSeeds, from);
+                        float2 a = seeds.xy - cell;
+                        float2 b = seeds.zw - cell;
+                        float2 distances = float2(dot(a, a), dot(b, b));
+                        if (seeds.x >= 0.0 && distances.x < nearest.x)
+                        {
+                            nearest.x = distances.x;
+                            best.xy = seeds.xy;
+                        }
+                        if (seeds.z >= 0.0 && distances.y < nearest.y)
+                        {
+                            nearest.y = distances.y;
+                            best.zw = seeds.zw;
+                        }
+                    }
+                }
+                return best;
+            }
+            ENDHLSL
+        }
+
+        // 7: готовая карта. x - юнитов до статичного грида, y - насколько вода прозрачна из-за затопленных тайлов.
+        Pass
+        {
+            Name "Far Resolve"
+
+            HLSLPROGRAM
+            #pragma target 3.5
+            #pragma vertex Vert
+            #pragma fragment Frag
+
+            TEXTURE2D(_WaterFarSeeds);
+            TEXTURE2D(_WaterFarTiles);
+            float4 _WaterFarData; // размер текселя, дальность прозрачной воды, глубина, до которой она бывает, дальность карты
+
+            struct Varyings
+            {
+                float4 positionCS : SV_POSITION;
+                float2 uv : TEXCOORD0;
+            };
+
+            Varyings Vert(uint id : SV_VertexID)
+            {
+                Varyings output;
+                output.uv = float2((id << 1) & 2, id & 2);
+                output.positionCS = UVToClip(output.uv);
+                return output;
+            }
+
+            float4 Frag(Varyings input) : SV_Target
+            {
+                float2 cell = floor(input.positionCS.xy);
+                float4 seeds = LOAD_TEXTURE2D(_WaterFarSeeds, cell);
+                float2 result = float2(_WaterFarData.w, 0.0);
+                if (seeds.x >= 0.0)
+                    result.x = min(max(length(seeds.xy - cell) - 0.5, 0.0) * _WaterFarData.x, _WaterFarData.w);
+                if (seeds.z >= 0.0)
+                {
+                    float away = max(length(seeds.zw - cell) - 0.5, 0.0) * _WaterFarData.x;
+                    float fade = saturate(1.0 - away / _WaterFarData.y);
+                    result.y = LOAD_TEXTURE2D(_WaterFarTiles, seeds.zw).g * fade * fade;
+                }
+                return float4(result, 0, 0);
+            }
+            ENDHLSL
+        }
+
+        // 8: скругление карты по одной оси. Убирает складки расстояния у углов и выступов.
+        Pass
+        {
+            Name "Far Rounding"
+
+            HLSLPROGRAM
+            #pragma target 3.5
+            #pragma vertex Vert
+            #pragma fragment Frag
+
+            TEXTURE2D(_WaterFarSource);
+            float4 _WaterFarBlur; // шаг uv, сигмы расстояния и прозрачности в текселях
+
+            struct Varyings
+            {
+                float4 positionCS : SV_POSITION;
+                float2 uv : TEXCOORD0;
+            };
+
+            Varyings Vert(uint id : SV_VertexID)
+            {
+                Varyings output;
+                output.uv = float2((id << 1) & 2, id & 2);
+                output.positionCS = UVToClip(output.uv);
+                return output;
+            }
+
+            float4 Frag(Varyings input) : SV_Target
+            {
+                float2 sigma = max(_WaterFarBlur.zw, 0.01);
+                int reach = min((int)ceil(max(sigma.x, sigma.y) * 2.5), 40);
+                float2 sum = 0.0;
+                float2 total = 0.0;
+                for (int i = -reach; i <= reach; i++)
+                {
+                    float2 weight = exp(-0.5 * i * i / (sigma * sigma));
+                    sum += weight * SAMPLE_TEXTURE2D_LOD(_WaterFarSource, sampler_PointClamp, input.uv + _WaterFarBlur.xy * i, 0).xy;
+                    total += weight;
+                }
+                return float4(sum / total, 0, 0);
+            }
+            ENDHLSL
+        }
     }
 }
