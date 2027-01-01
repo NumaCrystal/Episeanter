@@ -36,8 +36,12 @@ namespace Episeanter.Content.Client.Maps
         };
 
         private const float AtlasCellCount = 4f;
+        // Отступ от края четвертинки в текселях, чтобы не зацепить соседнюю. Больше нельзя: рисунок сожмётся.
+        private const float AtlasInset = 0.05f;
 
-        // Индекс = маска соседей вокруг угла:
+        // Края в атласе нарисованы по внешним границам клетки, поэтому клетка ложится на тайл как есть,
+        // а соседи вокруг угла записаны в маску с противоположной стороны.
+        // Индекс = эта маска:
         //   bit0 = (u-, v-) нижний левый, bit1 = (u+, v-) нижний правый,
         //   bit2 = (u-, v+) верхний левый, bit3 = (u+, v+) верхний правый.
         // Значение = atlasRow * 4 + atlasColumn (ряд 0 = нижний ряд текстуры).
@@ -474,8 +478,8 @@ namespace Episeanter.Content.Client.Maps
             Vector3[] face = FaceVertices[faceIndex];
             GetFaceTangentAxes(faceIndex, out int uAxis, out int vAxis);
             Texture atlas = GetMaterialAtlas(material);
-            float insetU = atlas != null ? AtlasCellCount / atlas.width : 0f;
-            float insetV = atlas != null ? AtlasCellCount / atlas.height : 0f;
+            float insetU = atlas != null ? AtlasInset * AtlasCellCount / atlas.width : 0f;
+            float insetV = atlas != null ? AtlasInset * AtlasCellCount / atlas.height : 0f;
 
             for (int cornerIndex = 0; cornerIndex < face.Length; cornerIndex++)
             {
@@ -498,15 +502,10 @@ namespace Episeanter.Content.Client.Maps
                 for (int i = 0; i < patch.Length; i++)
                 {
                     vertices.Add(tilePosition + patch[i]);
-                    // Квадрант клетки атласа повёрнут на 180° внутри себя:
-                    // край рисунка (красная грань) оказывается у внешнего края тайла.
-                    // Было: axis - corner + 0.5, стало: 1 - axis (для обоих углов одинаково).
-                    float cellU = InsetAtlasCell(
-                        1f - GetAxisValue(patch[i], uAxis),
-                        insetU);
-                    float cellV = InsetAtlasCell(
-                        1f - GetAxisValue(patch[i], vAxis),
-                        insetV);
+                    float cellU = InsetAtlasQuadrant(
+                        GetAxisValue(patch[i], uAxis), GetAxisValue(corner, uAxis), insetU);
+                    float cellV = InsetAtlasQuadrant(
+                        GetAxisValue(patch[i], vAxis), GetAxisValue(corner, vAxis), insetV);
                     uv.Add(new Vector2(
                         (atlasColumn + cellU) / AtlasCellCount,
                         (atlasRow + cellV) / AtlasCellCount));
@@ -558,15 +557,18 @@ namespace Episeanter.Content.Client.Maps
                     && data.TryGetTileId(neighbor, out uint neighborTileId)
                     && neighborTileId == tileId)
                 {
-                    mask |= 1 << bit;
+                    mask |= 1 << (3 - bit);
                 }
             }
 
             return mask;
         }
 
-        private static float InsetAtlasCell(float value, float inset)
-            => Mathf.Lerp(inset, 1f - inset, value);
+        private static float InsetAtlasQuadrant(float value, float corner, float inset)
+        {
+            float start = corner * 0.5f;
+            return Mathf.Clamp(value, start + inset, start + 0.5f - inset);
+        }
 
         private static int GetCornerOffset(int cornerCoordinate, int direction)
         {
