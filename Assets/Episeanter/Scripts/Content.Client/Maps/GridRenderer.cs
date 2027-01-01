@@ -13,6 +13,11 @@ namespace Episeanter.Content.Client.Maps
     public sealed class GridRenderer : MonoBehaviour
     {
         [SerializeField] private bool generateMeshColliders = true;
+        [Header("Abyss")]
+        [Tooltip("Материал стены под основой острова. Пусто - стены нет.")]
+        [SerializeField] private Material abyssMaterial;
+        [Tooltip("На сколько тайлов стена уходит вниз. Только картинка, столкновений у неё нет.")]
+        [SerializeField, Range(0f, 64f)] private float abyssDepth = 8f;
         private Material damageLayerMaterial;
 
         private static readonly Vector3Int[] NeighborOffsets =
@@ -36,8 +41,12 @@ namespace Episeanter.Content.Client.Maps
         };
 
         private const float AtlasCellCount = 4f;
+        // Отступ от края четвертинки в текселях, чтобы не зацепить соседнюю. Больше нельзя: рисунок сожмётся.
+        private const float AtlasInset = 0.05f;
 
-        // Индекс = маска соседей вокруг угла:
+        // Края в атласе нарисованы по внешним границам клетки, поэтому клетка ложится на тайл как есть,
+        // а соседи вокруг угла записаны в маску с противоположной стороны.
+        // Индекс = эта маска:
         //   bit0 = (u-, v-) нижний левый, bit1 = (u+, v-) нижний правый,
         //   bit2 = (u-, v+) верхний левый, bit3 = (u+, v+) верхний правый.
         // Значение = atlasRow * 4 + atlasColumn (ряд 0 = нижний ряд текстуры).
@@ -66,6 +75,11 @@ namespace Episeanter.Content.Client.Maps
         private readonly HashSet<Vector2Int> dirtyChunks = new HashSet<Vector2Int>();
         private readonly HashSet<uint> missingVisuals = new HashSet<uint>();
 
+        private static readonly Vector3[] Patch = new Vector3[4];
+
+        // Тайлы чанка, который сейчас строится, вместе с основой и каймой в один тайл вокруг.
+        private uint[] solid = Array.Empty<uint>();
+        private bool shapeChanged;
         private GridData data;
         private Rigidbody body;
         private int damageStageCount = 1;
@@ -73,6 +87,8 @@ namespace Episeanter.Content.Client.Maps
         private bool damageOverlayReady;
 
         public GridData Data => data;
+
+        private bool HasAbyss => data.HasFoundation && abyssMaterial != null && abyssDepth > 0f;
 
         private bool UseMeshCollider => generateMeshColliders && (body == null || body.isKinematic);
 
@@ -133,21 +149,25 @@ namespace Episeanter.Content.Client.Maps
 
         private void OnTileChanged(Vector3Int position, uint tileId)
         {
+            shapeChanged = true;
             MarkAffectedChunksDirty(position);
         }
         private void OnTilePlaced(PlaceTileEvent e)
         {
             if(!GridSystem.IsGridEqual(this, e.GridNetId, out _))
                 return;
-            
-            OnTileChanged(e.Position, e.TileId);
+
+            // На хосте то же событие раньше приходит от серверных данных, а клиентские ещё старые.
+            if (data.GetTileId(e.Position) == e.TileId)
+                OnTileChanged(e.Position, e.TileId);
         }
         private void OnTileRemoved(RemoveTileEvent e)
         {
             if(!GridSystem.IsGridEqual(this, e.GridNetId, out _))
                 return;
 
-            OnTileChanged(e.Position, 0);
+            if (data.GetTileId(e.Position) == 0)
+                OnTileChanged(e.Position, 0);
         }
 
         private void OnHealthChanged(TileHealthChangedEvent e)
@@ -168,6 +188,7 @@ namespace Episeanter.Content.Client.Maps
 
         private void MarkChunkAndNeighborsDirty(Vector2Int chunkPosition)
         {
+            shapeChanged = true;
             for (int x = -1; x <= 1; x++)
             {
                 for (int z = -1; z <= 1; z++)
@@ -196,11 +217,17 @@ namespace Episeanter.Content.Client.Maps
                 RebuildChunk(chunkPosition);
 
             dirtyChunks.Clear();
+            if (!shapeChanged)
+                return;
+
+            shapeChanged = false;
+            EventBus.Publish(new GridMeshRebuiltEvent { GridNetId = data.GridNetId });
         }
 
         private void RebuildChunk(Vector2Int position)
         {
-            if (!data.TryGetChunkTiles(position, out Dictionary<Vector3Int, uint> tiles) || tiles.Count == 0)
+            if (!data.TryGetChunkTiles(position, out Dictionary<Vector3Int, uint> tiles)
+                || tiles.Count == 0)
             {
                 if (views.TryGetValue(position, out ChunkView oldView))
                 {
@@ -220,17 +247,18 @@ namespace Episeanter.Content.Client.Maps
             List<Vector3> vertices = chunk.Vertices;
             List<Vector2> uv = chunk.Uv;
             List<Material> materials = chunk.Materials;
-            Dictionary<Material, int> materialIndices = chunk.MaterialIndices;
             List<List<int>> trianglesByMaterial = chunk.TrianglesByMaterial;
             Mesh mesh = chunk.MeshFilter.sharedMesh;
             chunk.MeshCollider.sharedMesh = null;
             vertices.Clear();
             uv.Clear();
             materials.Clear();
-            materialIndices.Clear();
+            chunk.MaterialIndices.Clear();
+            chunk.AtlasInsets.Clear();
             for (int i = 0; i < trianglesByMaterial.Count; i++)
                 trianglesByMaterial[i].Clear();
 
+            FillSolid(position, tiles);
             foreach (KeyValuePair<Vector3Int, uint> tileEntry in tiles)
             {
                 if (!TileVisuals.Instance.TryGetMaterials(tileEntry.Value, out Material topMaterial, out Material sideMaterial))
@@ -240,37 +268,17 @@ namespace Episeanter.Content.Client.Maps
                     continue;
                 }
 
-                Vector3Int globalPosition = data.GetGlobalPosition(position, tileEntry.Key);
                 for (int face = 0; face < NeighborOffsets.Length; face++)
                 {
-                    if (face == 3)
+                    // Низ не виден, а бока основы рисует GridAbyssMesher.
+                    if (face == 3 || (face != 2 && tileEntry.Key.y == GridData.FoundationLevel))
                         continue;
 
-                    if (TryGetNeighborPosition(globalPosition, NeighborOffsets[face], out Vector3Int neighbor)
-                        && data.TryGetTileId(neighbor, out _))
+                    if (GetSolid(tileEntry.Key + NeighborOffsets[face]) != 0)
                         continue;
 
-                    Material material = face == 2 ? topMaterial : sideMaterial;
-                    if (!materialIndices.TryGetValue(material, out int materialIndex))
-                    {
-                        materialIndex = materials.Count;
-                        materialIndices.Add(material, materialIndex);
-                        materials.Add(material);
-                        if (materialIndex == trianglesByMaterial.Count)
-                            trianglesByMaterial.Add(new List<int>());
-                        else
-                            trianglesByMaterial[materialIndex].Clear();
-                    }
-
-                    AddDualGridFace(
-                        tileEntry.Key,
-                        globalPosition,
-                        face,
-                        tileEntry.Value,
-                        material,
-                        vertices,
-                        uv,
-                        trianglesByMaterial[materialIndex]);
+                    AddChunkFace(chunk, tileEntry.Key, face, tileEntry.Value,
+                        face == 2 ? topMaterial : sideMaterial);
                 }
             }
 
@@ -292,6 +300,87 @@ namespace Episeanter.Content.Client.Maps
             }
 
             RebuildDamageMesh(position, chunk, tiles);
+            RebuildAbyss(position, chunk);
+        }
+
+        // Соседей спрашиваем по многу раз на тайл, поэтому один раз раскладываем их в плоский массив.
+        private void FillSolid(Vector2Int chunkPosition, Dictionary<Vector3Int, uint> tiles)
+        {
+            int side = data.ChunkSize + 2;
+            int length = side * side * (data.HeightLimit - GridData.FoundationLevel);
+            if (solid.Length == length)
+                Array.Clear(solid, 0, length);
+            else
+                solid = new uint[length];
+
+            foreach (KeyValuePair<Vector3Int, uint> tile in tiles)
+                solid[GetSolidIndex(tile.Key)] = tile.Value;
+
+            Vector3Int origin = data.GetGlobalPosition(chunkPosition, Vector3Int.zero);
+            for (int z = -1; z <= data.ChunkSize; z++)
+            {
+                bool edge = z < 0 || z == data.ChunkSize;
+                for (int x = -1; x <= data.ChunkSize; x += edge ? 1 : data.ChunkSize + 1)
+                {
+                    for (int y = GridData.FoundationLevel; y < data.HeightLimit; y++)
+                    {
+                        var local = new Vector3Int(x, y, z);
+                        if (TryGetNeighborPosition(origin, local, out Vector3Int neighbor)
+                            && data.TryGetTileId(neighbor, out uint tileId))
+                            solid[GetSolidIndex(local)] = tileId;
+                    }
+                }
+            }
+        }
+
+        private int GetSolidIndex(Vector3Int local)
+        {
+            int side = data.ChunkSize + 2;
+            return ((local.y - GridData.FoundationLevel) * side + local.z + 1) * side + local.x + 1;
+        }
+
+        // Тайл в координатах чанка, не дальше одного тайла за его краем.
+        private uint GetSolid(Vector3Int local)
+            => local.y < GridData.FoundationLevel || local.y >= data.HeightLimit ? 0 : solid[GetSolidIndex(local)];
+
+        private void AddChunkFace(ChunkView chunk, Vector3Int localPosition, int face, uint tileId, Material material)
+        {
+            if (!chunk.MaterialIndices.TryGetValue(material, out int materialIndex))
+            {
+                materialIndex = chunk.Materials.Count;
+                chunk.MaterialIndices.Add(material, materialIndex);
+                chunk.Materials.Add(material);
+                Texture atlas = GetMaterialAtlas(material);
+                chunk.AtlasInsets.Add(atlas != null
+                    ? new Vector2(AtlasInset * AtlasCellCount / atlas.width, AtlasInset * AtlasCellCount / atlas.height)
+                    : Vector2.zero);
+                if (materialIndex == chunk.TrianglesByMaterial.Count)
+                    chunk.TrianglesByMaterial.Add(new List<int>());
+                else
+                    chunk.TrianglesByMaterial[materialIndex].Clear();
+            }
+
+            AddDualGridFace(
+                localPosition,
+                face,
+                tileId,
+                chunk.AtlasInsets[materialIndex],
+                chunk.Vertices,
+                chunk.Uv,
+                chunk.TrianglesByMaterial[materialIndex]);
+        }
+
+        private void RebuildAbyss(Vector2Int position, ChunkView chunk)
+        {
+            if (HasAbyss)
+            {
+                chunk.Abyss ??= new GridAbyssMesher(chunk.GameObject.transform);
+                chunk.Abyss.Rebuild(data, position, abyssMaterial, abyssDepth);
+                return;
+            }
+
+            chunk.Abyss?.Dispose();
+            chunk.Abyss = null;
         }
 
         private ChunkView CreateView(Vector2Int position)
@@ -315,6 +404,9 @@ namespace Episeanter.Content.Client.Maps
 
         private static void DestroyView(ChunkView view)
         {
+            view.Abyss?.Dispose();
+            // Destroy сработает только в конце кадра, а GridMeshRebuiltEvent придёт раньше.
+            view.GameObject.SetActive(false);
             DestroyUnityObject(view.MeshFilter.sharedMesh);
             DestroyUnityObject(view.DamageMeshFilter.sharedMesh);
             DestroyUnityObject(view.GameObject);
@@ -463,19 +555,16 @@ namespace Episeanter.Content.Client.Maps
 
         private void AddDualGridFace(
             Vector3Int tilePosition,
-            Vector3Int globalPosition,
             int faceIndex,
             uint tileId,
-            Material material,
+            Vector2 atlasInset,
             List<Vector3> vertices,
             List<Vector2> uv,
             List<int> triangles)
         {
             Vector3[] face = FaceVertices[faceIndex];
             GetFaceTangentAxes(faceIndex, out int uAxis, out int vAxis);
-            Texture atlas = GetMaterialAtlas(material);
-            float insetU = atlas != null ? AtlasCellCount / atlas.width : 0f;
-            float insetV = atlas != null ? AtlasCellCount / atlas.height : 0f;
+            Vector3[] patch = Patch;
 
             for (int cornerIndex = 0; cornerIndex < face.Length; cornerIndex++)
             {
@@ -483,30 +572,22 @@ namespace Episeanter.Content.Client.Maps
                 Vector3 next = face[(cornerIndex + 1) % face.Length];
                 Vector3 previous = face[(cornerIndex + face.Length - 1) % face.Length];
                 Vector3 center = (corner + next + previous + face[(cornerIndex + 2) % face.Length]) * 0.25f;
-                Vector3[] patch =
-                {
-                    corner,
-                    (corner + next) * 0.5f,
-                    center,
-                    (previous + corner) * 0.5f
-                };
+                patch[0] = corner;
+                patch[1] = (corner + next) * 0.5f;
+                patch[2] = center;
+                patch[3] = (previous + corner) * 0.5f;
 
-                int mask = GetDualGridMask(globalPosition, corner, uAxis, vAxis, tileId);
+                int mask = GetDualGridMask(tilePosition, corner, uAxis, vAxis, tileId);
                 MaskToAtlasCell(mask, out int atlasColumn, out int atlasRow);
 
                 int firstVertex = vertices.Count;
                 for (int i = 0; i < patch.Length; i++)
                 {
                     vertices.Add(tilePosition + patch[i]);
-                    // Квадрант клетки атласа повёрнут на 180° внутри себя:
-                    // край рисунка (красная грань) оказывается у внешнего края тайла.
-                    // Было: axis - corner + 0.5, стало: 1 - axis (для обоих углов одинаково).
-                    float cellU = InsetAtlasCell(
-                        1f - GetAxisValue(patch[i], uAxis),
-                        insetU);
-                    float cellV = InsetAtlasCell(
-                        1f - GetAxisValue(patch[i], vAxis),
-                        insetV);
+                    float cellU = InsetAtlasQuadrant(
+                        GetAxisValue(patch[i], uAxis), GetAxisValue(corner, uAxis), atlasInset.x);
+                    float cellV = InsetAtlasQuadrant(
+                        GetAxisValue(patch[i], vAxis), GetAxisValue(corner, vAxis), atlasInset.y);
                     uv.Add(new Vector2(
                         (atlasColumn + cellU) / AtlasCellCount,
                         (atlasRow + cellV) / AtlasCellCount));
@@ -528,7 +609,7 @@ namespace Episeanter.Content.Client.Maps
             row = cell >> 2;
         }
 
-        private static Texture GetMaterialAtlas(Material material)
+        internal static Texture GetMaterialAtlas(Material material)
         {
             if (material.HasProperty("_BaseMap"))
                 return material.GetTexture("_BaseMap");
@@ -537,7 +618,7 @@ namespace Episeanter.Content.Client.Maps
         }
 
         private int GetDualGridMask(
-            Vector3Int globalPosition,
+            Vector3Int tilePosition,
             Vector3 corner,
             int uAxis,
             int vAxis,
@@ -554,19 +635,18 @@ namespace Episeanter.Content.Client.Maps
                 SetAxisValue(ref offset, uAxis, GetCornerOffset(cornerU, directionU));
                 SetAxisValue(ref offset, vAxis, GetCornerOffset(cornerV, directionV));
 
-                if (TryGetNeighborPosition(globalPosition, offset, out Vector3Int neighbor)
-                    && data.TryGetTileId(neighbor, out uint neighborTileId)
-                    && neighborTileId == tileId)
-                {
-                    mask |= 1 << bit;
-                }
+                if (GetSolid(tilePosition + offset) == tileId)
+                    mask |= 1 << (3 - bit);
             }
 
             return mask;
         }
 
-        private static float InsetAtlasCell(float value, float inset)
-            => Mathf.Lerp(inset, 1f - inset, value);
+        private static float InsetAtlasQuadrant(float value, float corner, float inset)
+        {
+            float start = corner * 0.5f;
+            return Mathf.Clamp(value, start + inset, start + 0.5f - inset);
+        }
 
         private static int GetCornerOffset(int cornerCoordinate, int direction)
         {
@@ -624,7 +704,7 @@ namespace Episeanter.Content.Client.Maps
             long y = (long)position.y + offset.y;
             long z = (long)position.z + offset.z;
             if (x < int.MinValue || x > int.MaxValue
-                || y < 0 || y > int.MaxValue
+                || y < -1 || y > int.MaxValue
                 || z < int.MinValue || z > int.MaxValue)
             {
                 neighbor = default;
@@ -662,8 +742,10 @@ namespace Episeanter.Content.Client.Maps
             public readonly List<int> DamageTriangles = new List<int>();
             public readonly List<Material> Materials = new List<Material>();
             public readonly Dictionary<Material, int> MaterialIndices = new Dictionary<Material, int>();
+            public readonly List<Vector2> AtlasInsets = new List<Vector2>();
             public readonly List<List<int>> TrianglesByMaterial = new List<List<int>>();
             public Material[] RendererMaterials = Array.Empty<Material>();
+            public GridAbyssMesher Abyss;
 
             public ChunkView(GameObject gameObject)
             {

@@ -1,0 +1,12 @@
+fileFormatVersion: 2
+guid: dbc00ac37834e134290818250f46f22e
+MonoImporter:
+  externalObjects: {}
+  serializedVersion: 2
+  defaultReferences:
+  - wakeShader: {fileID: 4800000, guid: a9fba2f4ad6a1d846ab296ee874ebd9c, type: 3}
+  executionOrder: 0
+  icon: {instanceID: 0}
+  userData: 
+  assetBundleName: 
+  assetBundleVariant: 

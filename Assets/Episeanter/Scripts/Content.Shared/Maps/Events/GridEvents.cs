@@ -30,6 +30,14 @@ namespace Episeanter.Content.Shared.Maps.Events
         public float Health;
     }
     
+    /// <summary>
+    /// Клиент перестроил меши грида после изменения тайлов. Не больше раза за кадр, от одних повреждений не приходит.
+    /// </summary>
+    public struct GridMeshRebuiltEvent : IEvent
+    {
+        public uint GridNetId;
+    }
+
     public struct GridCreatedEvent : IEvent
     {
         public uint GridNetId;

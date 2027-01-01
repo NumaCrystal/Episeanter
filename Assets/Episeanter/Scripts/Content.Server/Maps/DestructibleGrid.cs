@@ -26,6 +26,8 @@ namespace Episeanter.Content.Server.Maps
 
         private ServerGridSystem gridSystem;
         private bool isSplitting;
+        // Волна, которая дошла до основы, или -1. Вся основа - одно целое, даже если в ней есть разрывы.
+        private int grounded;
 
         private readonly HashSet<Vector3Int> dirty = new HashSet<Vector3Int>();
 
@@ -99,6 +101,10 @@ namespace Episeanter.Content.Server.Maps
             dirty.Clear();
 
             int waves = parent.Count;
+            grounded = -1;
+            for (int w = 0; w < waves; w++)
+                TouchGround(seeds[w], w);
+
             if (waves < 2)
                 return;
 
@@ -114,7 +120,7 @@ namespace Episeanter.Content.Server.Maps
 
             // 2. Чередующийся BFS: по одному тайлу от каждой волны за раунд.
             // Идём, пока не останется ≤1 незавершённой компоненты.
-            while (CountActiveRoots(waves) > 1)
+            while (CountActiveRoots(waves) > 1 || HasFloatingRoot(waves))
             {
                 for (int w = 0; w < waves; w++)
                 {
@@ -142,6 +148,7 @@ namespace Episeanter.Content.Server.Maps
                         size[r]++;
                         pending[r]++;
                         q.Enqueue(n);
+                        TouchGround(n, w);
                     }
                 }
             }
@@ -165,6 +172,8 @@ namespace Episeanter.Content.Server.Maps
                 return;
             if (keep < 0)
                 keep = biggest;
+            if (grounded >= 0)
+                keep = Find(grounded);
 
             // 4. Группируем тайлы отколовшихся кусков.
             var pieces = new Dictionary<int, List<Vector3Int>>();
@@ -202,6 +211,8 @@ namespace Episeanter.Content.Server.Maps
             }
 
             piece.transform.localScale = transform.localScale;
+            // Обломок сохраняет крен корабля, иначе груз на нём подбросит.
+            piece.transform.rotation = transform.rotation;
 
             // Тот же трансформ => те же координаты тайлов.
             GridData newData = piece.Data;
@@ -218,6 +229,8 @@ namespace Episeanter.Content.Server.Maps
 
             if (TryGetComponent(out Rigidbody src) && piece.TryGetComponent(out Rigidbody dst))
             {
+                dst.position = src.position;
+                dst.rotation = src.rotation;
                 Vector3 com = piece.transform.TransformPoint(CenterOf(tiles));
                 dst.linearVelocity = src.GetPointVelocity(com); // Unity 5/2022: velocity
                 dst.angularVelocity = src.angularVelocity;
@@ -253,6 +266,33 @@ namespace Episeanter.Content.Server.Maps
             parent[a] = b;
             pending[b] += pending[a];
             size[b] += size[a];
+        }
+
+        private void TouchGround(Vector3Int position, int w)
+        {
+            if (position.y != GridData.FoundationLevel)
+                return;
+
+            if (grounded < 0)
+                grounded = w;
+            else
+                Union(w, grounded);
+        }
+
+        // Основа найдена, но ещё есть недообойдённый кусок, который на ней пока не стоит.
+        private bool HasFloatingRoot(int waves)
+        {
+            if (grounded < 0)
+                return false;
+
+            int ground = Find(grounded);
+            for (int w = 0; w < waves; w++)
+            {
+                if (parent[w] == w && w != ground && pending[w] > 0)
+                    return true;
+            }
+
+            return false;
         }
 
         private int CountActiveRoots(int waves)

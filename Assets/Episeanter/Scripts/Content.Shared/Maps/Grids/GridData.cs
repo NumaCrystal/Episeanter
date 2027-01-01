@@ -9,10 +9,18 @@ namespace Episeanter.Content.Shared.Maps.Grids
 {
     public sealed class GridData
     {
+        /// <summary>
+        /// Ярус основы. Это обычные тайлы, но менять их может только SetFoundation:
+        /// для SetTile, RemoveTile и урона всё, что ниже нуля, вне InBounds.
+        /// </summary>
+        public const int FoundationLevel = -1;
+
         private readonly Dictionary<Vector2Int, Dictionary<Vector3Int, uint>> chunks =
             new Dictionary<Vector2Int, Dictionary<Vector3Int, uint>>();
 
         private readonly Dictionary<Vector3Int, float> healthByCell = new Dictionary<Vector3Int, float>();
+
+        private int foundationTiles;
 
         public GridData(int heightLimit, int chunkSize, uint gridNetId)
         {
@@ -28,13 +36,61 @@ namespace Episeanter.Content.Shared.Maps.Grids
 
         public int HeightLimit { get; }
         public int ChunkSize { get; }
-        public int ChunkVolume => ChunkSize * ChunkSize * HeightLimit;
+        public int ChunkVolume => ChunkSize * ChunkSize * (HeightLimit - FoundationLevel);
         public uint GridNetId { get; }
 
         public IEnumerable<KeyValuePair<Vector3Int, float>> DamagedTiles => healthByCell;
 
         public IEnumerable<Vector2Int> ChunkPositions => chunks.Keys;
 
+        /// <summary>Есть ли у грида основа. Тогда строить можно только над ней.</summary>
+        public bool HasFoundation => foundationTiles > 0;
+
+        /// <summary>Меняется вместе с основой.</summary>
+        public int FoundationVersion { get; private set; }
+
+        /// <summary>Тайл основы под колонкой или 0.</summary>
+        public uint GetFoundationId(int x, int z)
+            => GetTileId(new Vector3Int(x, FoundationLevel, z));
+
+        /// <summary>
+        /// Задать тайл основы под колонкой, 0 - убрать. Вызывать на сервере до того, как ставить тайлы:
+        /// клиенты получают основу вместе с чанком, и позже она по сети не обновится.
+        /// </summary>
+        public void SetFoundation(int x, int z, uint tileId)
+        {
+            var position = new Vector3Int(x, FoundationLevel, z);
+            Vector2Int chunkPosition = GetChunkPosition(position);
+            Vector3Int local = GetLocalPosition(position);
+            bool hasChunk = chunks.TryGetValue(chunkPosition, out Dictionary<Vector3Int, uint> tiles);
+            bool had = hasChunk && tiles.ContainsKey(local);
+            if (tileId == 0)
+            {
+                if (!had)
+                    return;
+
+                tiles.Remove(local);
+                foundationTiles--;
+                if (tiles.Count == 0)
+                    chunks.Remove(chunkPosition);
+            }
+            else
+            {
+                if (!hasChunk)
+                {
+                    tiles = new Dictionary<Vector3Int, uint>();
+                    chunks.Add(chunkPosition, tiles);
+                }
+
+                tiles[local] = tileId;
+                if (!had)
+                    foundationTiles++;
+            }
+
+            FoundationVersion++;
+        }
+
+        /// <summary>Можно ли здесь строить и ломать. Основа сюда не входит.</summary>
         public bool InBounds(Vector3Int position)
             => position.y >= 0 && position.y < HeightLimit;
 
@@ -49,14 +105,15 @@ namespace Episeanter.Content.Shared.Maps.Grids
         public bool TryGetTileId(Vector3Int position, out uint tileId)
         {
             tileId = 0;
-            return InBounds(position)
-                && chunks.TryGetValue(GetChunkPosition(position), out Dictionary<Vector3Int, uint> tiles)
+            return chunks.TryGetValue(GetChunkPosition(position), out Dictionary<Vector3Int, uint> tiles)
                 && tiles.TryGetValue(GetLocalPosition(position), out tileId);
         }
 
         public bool SetTile(Vector3Int position, uint tileId)
         {
             if (tileId == 0 || !InBounds(position))
+                return false;
+            if (HasFoundation && GetFoundationId(position.x, position.z) == 0)
                 return false;
 
             Vector2Int chunkPosition = GetChunkPosition(position);
@@ -107,7 +164,8 @@ namespace Episeanter.Content.Shared.Maps.Grids
 
         public bool SetHealth(Vector3Int position, float health)
         {
-            if (!TryGetTileId(position, out _)
+            if (!InBounds(position)
+                || !TryGetTileId(position, out _)
                 || float.IsNaN(health)
                 || float.IsInfinity(health)
                 || health <= 0f)
@@ -182,11 +240,24 @@ namespace Episeanter.Content.Shared.Maps.Grids
                 if (ids[i] == 0)
                     continue;
 
-                int y = i / layer;
+                int y = i / layer + FoundationLevel;
                 int z = (i % layer) / ChunkSize;
                 int x = i % ChunkSize;
                 tiles[new Vector3Int(x, y, z)] = ids[i];
             }
+
+            int foundationChange = CountFoundation(tiles);
+            bool foundationTouched = foundationChange > 0;
+            if (chunks.TryGetValue(chunkPosition, out Dictionary<Vector3Int, uint> old))
+            {
+                int oldCount = CountFoundation(old);
+                foundationTouched |= oldCount > 0;
+                foundationChange -= oldCount;
+            }
+
+            foundationTiles += foundationChange;
+            if (foundationTouched)
+                FoundationVersion++;
 
             if (tiles.Count == 0)
                 chunks.Remove(chunkPosition);
@@ -211,8 +282,20 @@ namespace Episeanter.Content.Shared.Maps.Grids
             return new Vector3Int((int)x, localPosition.y, (int)z);
         }
 
+        private static int CountFoundation(Dictionary<Vector3Int, uint> tiles)
+        {
+            int count = 0;
+            foreach (Vector3Int local in tiles.Keys)
+            {
+                if (local.y == FoundationLevel)
+                    count++;
+            }
+
+            return count;
+        }
+
         private int ToIndex(Vector3Int local)
-            => (local.y * ChunkSize + local.z) * ChunkSize + local.x;
+            => ((local.y - FoundationLevel) * ChunkSize + local.z) * ChunkSize + local.x;
 
         public static int FloorDiv(int value, int divisor)
         {

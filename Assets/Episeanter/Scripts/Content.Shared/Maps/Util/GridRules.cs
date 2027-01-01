@@ -25,6 +25,9 @@ namespace Episeanter.Content.Shared.Maps.Util
                 return false;
             if (!TileRegistry.Instance.TryGetDefinition(tileId, out _))
                 return false;
+            // Остров не вырастет за пределы своей основы.
+            if (grid.Data.HasFoundation && grid.Data.GetFoundationId(position.x, position.z) == 0)
+                return false;
             if (grid.Data.TryGetTileId(position, out _))
                 return false;
             if (!grid.Data.TryGetTileId(new Vector3Int(position.x, position.y - 1, position.z), out _)
@@ -39,9 +42,11 @@ namespace Episeanter.Content.Shared.Maps.Util
         }
 
         public static bool CanRemove(GridData data, Vector3Int position){
-            if (data == null)
+            // Основу видно как обычный тайл, но убрать её нельзя.
+            if (data == null || !data.InBounds(position))
                 return false;
-            if (data.GetTileId(new Vector3Int(position.x, position.y + 1, position.z)) == 0)
+            // Тайл, на котором стоит другой, убрать нельзя.
+            if (data.GetTileId(new Vector3Int(position.x, position.y + 1, position.z)) != 0)
                 return false;
 
             return data.TryGetTileId(position, out _);
@@ -54,7 +59,7 @@ namespace Episeanter.Content.Shared.Maps.Util
             out TileDefinition definition)
         {
             definition = null;
-            if (data == null || !IsFiniteDamage(damage))
+            if (data == null || !data.InBounds(position) || !IsFiniteDamage(damage))
                 return false;
             if (!data.TryGetTileId(position, out uint tileId))
                 return false;

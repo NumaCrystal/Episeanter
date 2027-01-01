@@ -6,6 +6,7 @@ using Episeanter.Content.Shared.Maps.Network;
 using Episeanter.Content.Shared.Maps.Util;
 using Episeanter.Content.Shared.Events;
 using Episeanter.Content.Shared.Maps.Events;
+using Episeanter.Content.Shared.Water;
 using Mirror;
 using UnityEngine;
 
@@ -32,20 +33,42 @@ namespace Episeanter.Content.Server.Maps
         [SerializeField, Min(1)]
         private uint generateTileId = 1;
 
+        [Header("Foundation")]
+        [Tooltip("Угол основы в клетках грида. Основа есть только у грида без Rigidbody.")]
+        [SerializeField]
+        private Vector2Int foundationOrigin = Vector2Int.zero;
+
+        [Tooltip("Размер основы. Строить можно только над ней. 0 - основы нет, и остров ничем не ограничен.")]
+        [SerializeField]
+        private Vector2Int foundationSize = Vector2Int.zero;
+
+        [Tooltip("Из какого тайла основа и стена под ней.")]
+        [SerializeField, Min(1)]
+        private uint foundationTileId = 1;
+
         private readonly List<Vector3Int> pendingPositions = new List<Vector3Int>();
         private readonly List<uint> pendingIds = new List<uint>();
         private readonly Dictionary<Vector3Int, float> pendingHealth = new Dictionary<Vector3Int, float>();
         private readonly List<Vector3Int> healthPositions = new List<Vector3Int>();
         private readonly List<float> healthValues = new List<float>();
+        private WaterShore shore;
 
         public override void OnStartServer()
         {
             ServerGridModule.Instance.Add(this);
             Initialize();
 
+            // Корабль с телом сам ходит по волнам, а у неподвижного грида они стихают.
+            if (!TryGetComponent(out Rigidbody _))
+                shore = new WaterShore(this);
+
             EventBus.Subscribe<PlaceTileEvent>(OnTilePlaced);
             EventBus.Subscribe<RemoveTileEvent>(OnTileRemoved);
             EventBus.Subscribe<TileHealthChangedEvent>(OnHealthChanged);
+
+            // До тайлов: за пределами основы они не встанут.
+            if (shore != null)
+                LayFoundation();
 
             if (generateOnStart)
                 Generate();
@@ -54,6 +77,8 @@ namespace Episeanter.Content.Server.Maps
         public override void OnStopServer()
         {
             ServerGridModule.Instance.Remove(this);
+            shore?.Dispose();
+            shore = null;
             if (Data != null)
             {
                 EventBus.Unsubscribe<RemoveTileEvent>(OnTileRemoved);
@@ -97,13 +122,29 @@ namespace Episeanter.Content.Server.Maps
             return true;
         }
 
+        private void LayFoundation()
+        {
+            for (int x = 0; x < foundationSize.x; x++)
+            {
+                for (int z = 0; z < foundationSize.y; z++)
+                    Data.SetFoundation(foundationOrigin.x + x, foundationOrigin.y + z, foundationTileId);
+            }
+        }
+
         private void Generate()
         {
+            int skipped = 0;
             for (int x = 0; x < generateSize.x; x++)
             {
                 for (int z = 0; z < generateSize.y; z++)
-                    Data.SetTile(new Vector3Int(x, 0, z), generateTileId);
+                {
+                    if (!Data.SetTile(new Vector3Int(x, 0, z), generateTileId))
+                        skipped++;
+                }
             }
+
+            if (skipped > 0)
+                Debug.LogWarning($"{name}: {skipped} generated tiles were skipped because there is no foundation under them.", this);
 
             pendingPositions.Clear();
             pendingIds.Clear();
@@ -117,6 +158,7 @@ namespace Episeanter.Content.Server.Maps
 
             pendingPositions.Add(e.Position);
             pendingIds.Add(e.TileId);
+            shore?.Refresh();
         }
 
         private void OnTileRemoved(RemoveTileEvent e)
@@ -126,6 +168,7 @@ namespace Episeanter.Content.Server.Maps
 
             pendingPositions.Add(e.Position);
             pendingIds.Add(0);
+            shore?.Refresh();
             pendingHealth.Remove(e.Position);
         }
 

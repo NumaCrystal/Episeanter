@@ -14,6 +14,7 @@ GameObject:
   - component: {fileID: 1431950144883402824}
   - component: {fileID: 5723236479192138119}
   - component: {fileID: -6391498482000164357}
+  - component: {fileID: 1157928905403823699}
   m_Layer: 0
   m_Name: Grid
   m_TagString: Untagged
@@ -49,6 +50,8 @@ MonoBehaviour:
   m_Name: 
   m_EditorClassIdentifier: Episeanter.Content.Client::Episeanter.Content.Client.Maps.GridRenderer
   generateMeshColliders: 1
+  abyssMaterial: {fileID: 2100000, guid: bbc9eb76745349df97de2b91d8ced20e, type: 2}
+  abyssDepth: 8
 --- !u!114 &6903784659147309665
 MonoBehaviour:
   m_ObjectHideFlags: 0
@@ -69,6 +72,9 @@ MonoBehaviour:
   generateOnStart: 0
   generateSize: {x: 100, y: 100}
   generateTileId: 1
+  foundationOrigin: {x: 0, y: 0}
+  foundationSize: {x: 100, y: 100}
+  foundationTileId: 1
 --- !u!114 &1431950144883402824
 MonoBehaviour:
   m_ObjectHideFlags: 0
@@ -135,3 +141,18 @@ MonoBehaviour:
   positionSensitivity: 0.01
   rotationSensitivity: 0.01
   scaleSensitivity: 0.01
+--- !u!114 &1157928905403823699
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 6108275418737933110}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 2a24914061d1c034e89f1fa74faeafa8, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: Episeanter.Content.Server::Episeanter.Content.Server.Maps.ServerGridColliders
+  syncDirection: 0
+  syncMode: 0
+  syncInterval: 0

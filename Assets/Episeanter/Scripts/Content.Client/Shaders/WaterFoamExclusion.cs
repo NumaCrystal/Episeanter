@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using UnityEngine;
 
 namespace SailingSandbox.Gameplay
@@ -9,16 +10,56 @@ namespace SailingSandbox.Gameplay
         private const string MaskShaderName = "Hidden/Water Foam Exclusion";
         private const string MaskObjectName = "Water Foam Exclusion Mask";
 
+        private const int MaxBoxes = 16;
+
+        private static readonly List<WaterFoamExclusion> Active = new();
+        private static readonly Matrix4x4[] Boxes = new Matrix4x4[MaxBoxes];
+        private static readonly int BoxesId = Shader.PropertyToID("_WaterFoamExclusionBoxes");
+        private static readonly int BoxCountId = Shader.PropertyToID("_WaterFoamExclusionCount");
+
         private GameObject _maskObject;
+        private MeshFilter _filter;
 
         private void OnEnable()
         {
+            _filter = GetComponent<MeshFilter>();
+            Active.Add(this);
             CreateMask();
         }
 
         private void OnDisable()
         {
+            Active.Remove(this);
+            if (Active.Count == 0)
+                Shader.SetGlobalInt(BoxCountId, 0);
             DestroyMask();
+        }
+
+        private void LateUpdate()
+        {
+            // Общий список достаточно отправить один раз за кадр.
+            if (Active[0] == this)
+                UploadBoxes();
+        }
+
+        private static void UploadBoxes()
+        {
+            int count = 0;
+            for (int i = 0; i < Active.Count && count < MaxBoxes; i++)
+            {
+                Mesh mesh = Active[i]._filter.sharedMesh;
+                if (mesh == null)
+                    continue;
+
+                // Небольшой запас, чтобы поверхность объекта попадала внутрь.
+                Bounds bounds = mesh.bounds;
+                Matrix4x4 box = Active[i].transform.localToWorldMatrix
+                                * Matrix4x4.TRS(bounds.center, Quaternion.identity, bounds.size + Vector3.one * 0.05f);
+                Boxes[count++] = box.inverse;
+            }
+
+            Shader.SetGlobalMatrixArray(BoxesId, Boxes);
+            Shader.SetGlobalInt(BoxCountId, count);
         }
 
         private void OnDestroy()
