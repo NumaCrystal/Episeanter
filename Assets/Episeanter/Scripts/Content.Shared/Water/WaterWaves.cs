@@ -44,6 +44,7 @@ namespace Episeanter.Content.Shared.Water
         private readonly float[] _groups = new float[6];
         private readonly Vector2[] _directions = new Vector2[6];
         private ushort[] _noise;
+        private Vector2? _override; // высота и крутизна, заданные поверх материала
         private int _noiseSize;
 
         /// <summary>Вода текущей сцены или null.</summary>
@@ -98,6 +99,12 @@ namespace Episeanter.Content.Shared.Water
             Shader.SetGlobalVector(ClockId, new Vector4((float)Clock, 1f, 0f, 0f));
         }
 
+        /// <summary>Задать высоту и крутизну волн вместо тех, что в материале. Шейдеру их передаёт вызывающий.</summary>
+        public void OverrideWaves(float height, float steepness) => _override = new Vector2(height, steepness);
+
+        /// <summary>Вернуться к волнам из материала.</summary>
+        public void ClearOverride() => _override = null;
+
         /// <summary>Высота волны над уровнем воды в точке мира.</summary>
         public float GetHeight(Vector2 positionXZ)
         {
@@ -126,7 +133,9 @@ namespace Episeanter.Content.Shared.Water
         // Прямая копия WaveOffset из шейдера.
         private Vector3 EvaluateOpen(Vector2 p, float time)
         {
-            float ka = 2f * Mathf.PI * settings.Height / (settings.Length * LengthSum);
+            float waveHeight = _override?.x ?? settings.Height;
+            float steepness = _override?.y ?? settings.Steepness;
+            float ka = 2f * Mathf.PI * waveHeight / (settings.Length * LengthSum);
             Vector2 np = p / (settings.Length * settings.VariationScale);
             float drift = time * settings.Speed * 0.04f;
 
@@ -157,13 +166,13 @@ namespace Episeanter.Content.Shared.Water
                 float s = Mathf.Sin(phase) * amplitude;
                 float c = Mathf.Cos(phase) * amplitude;
 
-                float drag = c * pinch * settings.Steepness / (k * Lengths.Length);
+                float drag = c * pinch * steepness / (k * Lengths.Length);
                 offset.x += direction.x * drag;
                 offset.y += s * ka / k;
                 offset.z += direction.y * drag;
             }
 
-            float flat = Mathf.Clamp01(settings.Height * 10f);
+            float flat = Mathf.Clamp01(waveHeight * 10f);
             offset.x *= flat;
             offset.z *= flat;
             return offset;
