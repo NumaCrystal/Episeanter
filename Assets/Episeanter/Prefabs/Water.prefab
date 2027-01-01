@@ -14,6 +14,7 @@ GameObject:
   - component: {fileID: 6137611332690020521}
   - component: {fileID: 8284396547290840621}
   - component: {fileID: 6865944769563542755}
+  - component: {fileID: 4127730985516620347}
   m_Layer: 0
   m_Name: Water
   m_TagString: Untagged
@@ -69,7 +70,7 @@ MeshRenderer:
   m_RenderingLayerMask: 1
   m_RendererPriority: 0
   m_Materials:
-  - {fileID: 2100000, guid: 0729c49ba493ddd4e8cf4b6537aff4ca, type: 2}
+  - {fileID: 2100000, guid: 11ea1faabe1a4a6483d6394c2ecbf227, type: 2}
   m_StaticBatchInfo:
     firstSubMesh: 0
     subMeshCount: 0
@@ -120,18 +121,20 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: 2e162d7ca407e744ab7ab445bec7c1af, type: 3}
   m_Name: 
   m_EditorClassIdentifier: Episeanter.Content.Shared::Episeanter.Content.Shared.Water.WaterWaves
-  material: {fileID: 2100000, guid: 0729c49ba493ddd4e8cf4b6537aff4ca, type: 2}
+  material: {fileID: 2100000, guid: 11ea1faabe1a4a6483d6394c2ecbf227, type: 2}
   settings:
-    Height: 0.45
+    Height: 0.1
     Length: 9
-    Steepness: 0.75
-    Speed: 0.6
+    Steepness: 0.2
+    Speed: 0.4
     Wind: 1.0471976
     Variation: 1
     VariationScale: 2.2
     CurrentScale: 13
     Swirl: 2
-    CurrentSpeed: 1
+    CurrentSpeed: 0.6
+    ShoreCalm: 1
+    ShoreDistance: 2.5
 --- !u!114 &6865944769563542755
 MonoBehaviour:
   m_ObjectHideFlags: 0
@@ -147,9 +150,30 @@ MonoBehaviour:
   wakeShader: {fileID: 4800000, guid: a9fba2f4ad6a1d846ab296ee874ebd9c, type: 3}
   areaSize: 64
   resolution: 512
-  waveSpeed: {x: 2, y: 4.8}
+  waveSpeed: {x: 1.3, y: 2.4}
   objectSize: {x: 0.5, y: 5}
   waveStrength: 1.8
-  waveDamping: 0.35
-  foamLifetime: {x: 1.2, y: 5}
+  waveDamping: 2.6
+  foamLifetime: {x: 1.6, y: 2.8}
   foamSpeed: {x: 0.5, y: 4}
+  foamSpread: 0.6
+  foamSwirl: 0.7
+  foamSides: 0.8
+  foamThinning: 1
+--- !u!114 &4127730985516620347
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 6317334047444041821}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 029b0d3972c14b31abc0979f8e854a84, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: Episeanter.Content.Client::SailingSandbox.Gameplay.WaterReflection
+  layers:
+    serializedVersion: 2
+    m_Bits: 4294967295
+  resolution: 0.5
+  clipOffset: 0.02
