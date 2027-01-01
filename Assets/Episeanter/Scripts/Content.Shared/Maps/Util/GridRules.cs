@@ -44,7 +44,8 @@ namespace Episeanter.Content.Shared.Maps.Util
         public static bool CanRemove(GridData data, Vector3Int position){
             if (data == null)
                 return false;
-            if (data.GetTileId(new Vector3Int(position.x, position.y + 1, position.z)) == 0)
+            // Тайл, на котором стоит другой, убрать нельзя.
+            if (data.GetTileId(new Vector3Int(position.x, position.y + 1, position.z)) != 0)
                 return false;
 
             return data.TryGetTileId(position, out _);
